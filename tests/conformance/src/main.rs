@@ -7,10 +7,10 @@
 //! (HPKE encapsulation) are checked by opening the stored output. A second
 //! implementation runs the same checks; `tests/conformance-ts` is one.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use veil_core::address::Address;
-use veil_core::delivery::{kind, Delivery, KeyEntry};
-use veil_core::grant::{open_entry, seal_entry, GrantPage};
+use veil_core::delivery::{Delivery, KeyEntry, kind};
+use veil_core::grant::{GrantPage, open_entry, seal_entry};
 use veil_core::head::{Head, Index};
 use veil_core::keyrecord::KeyRecord;
 use veil_core::keyring::{Bytes, KdfParams, Keyring, KeyringRecord, OwnKeys};
@@ -19,7 +19,7 @@ use veil_core::lock::{candidate_locks, lock};
 use veil_core::pair::{delivery_key, delivery_rkey, granted_pair_key, matched_pair_key};
 use veil_core::record::Record;
 use veil_core::seal::{Part, Position, SealedBox};
-use veil_core::sealed::{open_content, seal_content, SealedRecord};
+use veil_core::sealed::{SealedRecord, open_content, seal_content};
 use veil_core::suite::SUITE_1;
 use veil_core::*;
 use veil_tests::TestRng;
@@ -298,7 +298,8 @@ fn generate() -> Value {
         keys: vec![KeyEntry { kind: kind::CIRCLE, key: keys[0] }, KeyEntry { kind: kind::APP, key: keys[1] }],
     };
     let (delivery_record_rkey, delivery_record) = delivered.seal(SUITE_1, &pair_key, &owner, &mut rng).unwrap();
-    let delivered_keys: Vec<Value> = delivered.keys.iter().map(|e| json!({ "kind": e.kind, "key": h(&e.key) })).collect();
+    let delivered_keys: Vec<Value> =
+        delivered.keys.iter().map(|e| json!({ "kind": e.kind, "key": h(&e.key) })).collect();
     let delivery_open = vec![json!({
         "record": Record::Delivery(delivery_record).to_json(),
         "rkey": delivery_record_rkey,
@@ -312,7 +313,11 @@ fn generate() -> Value {
     let coll = nsid::sealed();
     let pos = Position { suite: SUITE_1, author: &owner, collection: &coll, rkey: SEALED_RKEY, part: Part::Record };
     let content = br#"{"$type":"app.example.post","text":"for two circles"}"#;
-    let sealed = SealedRecord { suite: SUITE_1, sealed: seal_content(&two_key_lock, &pos, content, &mut rng).unwrap(), blobs: vec![] };
+    let sealed = SealedRecord {
+        suite: SUITE_1,
+        sealed: seal_content(&two_key_lock, &pos, content, &mut rng).unwrap(),
+        blobs: vec![],
+    };
     let sealed_open = vec![json!({
         "record": Record::Sealed(sealed.clone()).to_json(),
         "rkey": SEALED_RKEY,
@@ -399,11 +404,7 @@ struct Checker {
 
 impl Checker {
     fn check(&mut self, name: impl Into<String>, cond: bool) {
-        if cond {
-            self.ok += 1
-        } else {
-            self.failed.push(name.into())
-        }
+        if cond { self.ok += 1 } else { self.failed.push(name.into()) }
     }
 }
 
@@ -430,7 +431,13 @@ fn check(v: &Value) -> Checker {
     }
     let d = &v["derive"];
     for (i, t) in d["pair"].as_array().unwrap().iter().enumerate() {
-        let k = granted_pair_key(SUITE_1, &arr(&t["pair_root"]), &ident(&t["owner"]), &ident(&t["reader"]), t["epoch"].as_u64().unwrap() as u32);
+        let k = granted_pair_key(
+            SUITE_1,
+            &arr(&t["pair_root"]),
+            &ident(&t["owner"]),
+            &ident(&t["reader"]),
+            t["epoch"].as_u64().unwrap() as u32,
+        );
         c.check(format!("pair[{i}]"), k.to_vec() == unh(&t["key"]));
     }
     for (i, t) in d["matched"].as_array().unwrap().iter().enumerate() {
@@ -455,20 +462,24 @@ fn check(v: &Value) -> Checker {
     for (i, t) in v["seal"].as_array().unwrap().iter().enumerate() {
         let author = ident(&t["author"]);
         let coll = t["collection"].as_str().unwrap();
-        let pos = Position { suite: SUITE_1, author: &author, collection: coll, rkey: t["rkey"].as_str().unwrap(), part: part_of(&t["part"]) };
+        let pos = Position {
+            suite: SUITE_1,
+            author: &author,
+            collection: coll,
+            rkey: t["rkey"].as_str().unwrap(),
+            part: part_of(&t["part"]),
+        };
         c.check(format!("seal[{i}].aad"), pos.aad() == unh(&t["aad"]));
-        let b = SealedBox::seal_with_salt(SUITE_1, &arr(&t["key"]), &arr(&t["salt"]), &pos.aad(), &unh(&t["plaintext"]));
+        let b =
+            SealedBox::seal_with_salt(SUITE_1, &arr(&t["key"]), &arr(&t["salt"]), &pos.aad(), &unh(&t["plaintext"]));
         c.check(format!("seal[{i}].commitment"), b.commitment.to_vec() == unh(&t["commitment"]));
         c.check(format!("seal[{i}].ciphertext"), b.ciphertext == unh(&t["ciphertext"]));
     }
     for (i, t) in v["grant"].as_array().unwrap().iter().enumerate() {
         let dk = DecryptionKey::from_seed(arr(&t["reader_kem_seed"]));
         let opened = open_entry(SUITE_1, &unh(&t["entry"]), &dk, &ident(&t["owner"]), &ident(&t["reader"]));
-        let ok = if expect_fail(t) {
-            opened.is_err()
-        } else {
-            opened.map(|k| k.to_vec()).ok() == Some(unh(&t["expect"]))
-        };
+        let ok =
+            if expect_fail(t) { opened.is_err() } else { opened.map(|k| k.to_vec()).ok() == Some(unh(&t["expect"])) };
         c.check(format!("grant[{i}]"), ok);
     }
     for (i, t) in v["key_record"].as_array().unwrap().iter().enumerate() {
@@ -496,7 +507,8 @@ fn check(v: &Value) -> Checker {
         let vk = VerificationKey::from_bytes(&unh(&t["verification_key"])).unwrap();
         let accepted = match Record::from_json(&nsid::head(), &t["record"]) {
             Ok(Record::Head(head)) => {
-                head.verify(&vk, t["highest_seen"].as_u64().unwrap()).is_ok() && head.check_index(&unh(&t["index"])).is_ok()
+                head.verify(&vk, t["highest_seen"].as_u64().unwrap()).is_ok()
+                    && head.check_index(&unh(&t["index"])).is_ok()
             }
             _ => false,
         };
@@ -530,9 +542,17 @@ fn check(v: &Value) -> Checker {
     for (i, t) in v["sealed_open"].as_array().unwrap().iter().enumerate() {
         let author = ident(&t["author"]);
         let coll = nsid::sealed();
-        let pos = Position { suite: SUITE_1, author: &author, collection: &coll, rkey: t["rkey"].as_str().unwrap(), part: Part::Record };
+        let pos = Position {
+            suite: SUITE_1,
+            author: &author,
+            collection: &coll,
+            rkey: t["rkey"].as_str().unwrap(),
+            part: Part::Record,
+        };
         let ok = match Record::from_json(&coll, &t["record"]) {
-            Ok(Record::Sealed(s)) => open_content(&arr(&t["lock"]), &pos, &s.sealed).map(|p| p.to_vec() == unh(&t["content"])).unwrap_or(false),
+            Ok(Record::Sealed(s)) => open_content(&arr(&t["lock"]), &pos, &s.sealed)
+                .map(|p| p.to_vec() == unh(&t["content"]))
+                .unwrap_or(false),
             _ => false,
         };
         c.check(format!("sealed_open[{i}]"), ok);
@@ -541,7 +561,10 @@ fn check(v: &Value) -> Checker {
         let ok = match Record::from_json(&nsid::keyring(), &t["record"]) {
             Ok(Record::Keyring(k)) => {
                 let key = k.kdf.derive(t["passphrase"].as_str().unwrap().as_bytes()).unwrap();
-                key.to_vec() == unh(&t["keyring_key"]) && k.open(&key, &ident(&t["owner"])).map(|kr| kr.to_cbor().to_vec() == unh(&t["cbor"])).unwrap_or(false)
+                key.to_vec() == unh(&t["keyring_key"])
+                    && k.open(&key, &ident(&t["owner"]))
+                        .map(|kr| kr.to_cbor().to_vec() == unh(&t["cbor"]))
+                        .unwrap_or(false)
             }
             _ => false,
         };

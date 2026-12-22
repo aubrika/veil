@@ -26,7 +26,13 @@ pub fn grant_info(suite: u8, owner: &Identity, reader: &ReaderId) -> Vec<u8> {
 
 /// Seals `pair_key` to the reader. HPKE's encapsulation randomness comes from
 /// the library's own generator, so grant entries are never deterministic.
-pub fn seal_entry(suite: u8, to: &EncryptionKey, owner: &Identity, reader: &ReaderId, pair_key: &[u8; 32]) -> Result<[u8; GRANT_ENTRY_LEN]> {
+pub fn seal_entry(
+    suite: u8,
+    to: &EncryptionKey,
+    owner: &Identity,
+    reader: &ReaderId,
+    pair_key: &[u8; 32],
+) -> Result<[u8; GRANT_ENTRY_LEN]> {
     check(suite)?;
     let public_key = HpkePublicKey::new(to.0.clone());
     let info = grant_info(suite, owner, reader);
@@ -48,7 +54,13 @@ pub fn seal_entry(suite: u8, to: &EncryptionKey, owner: &Identity, reader: &Read
 }
 
 /// Tries one entry. An entry for anyone else fails authentication.
-pub fn open_entry(suite: u8, entry: &[u8], dk: &DecryptionKey, owner: &Identity, reader: &ReaderId) -> Result<Zeroizing<[u8; 32]>> {
+pub fn open_entry(
+    suite: u8,
+    entry: &[u8],
+    dk: &DecryptionKey,
+    owner: &Identity,
+    reader: &ReaderId,
+) -> Result<Zeroizing<[u8; 32]>> {
     check(suite)?;
     if entry.len() != GRANT_ENTRY_LEN {
         return Err(Error::Malformed("grant entry length"));
@@ -98,7 +110,12 @@ impl GrantPage {
     }
     /// Tries every entry with `dk`. Returns the index of the first entry that
     /// opens and the pair key inside it, or `None` if no entry is for this reader.
-    pub fn find(&self, dk: &DecryptionKey, owner: &Identity, reader: &ReaderId) -> Option<(usize, Zeroizing<[u8; 32]>)> {
+    pub fn find(
+        &self,
+        dk: &DecryptionKey,
+        owner: &Identity,
+        reader: &ReaderId,
+    ) -> Option<(usize, Zeroizing<[u8; 32]>)> {
         for i in 0..GRANT_ENTRIES_PER_PAGE {
             if let Ok(pair_key) = open_entry(self.suite, self.entry(i), dk, owner, reader) {
                 return Some((i, pair_key));

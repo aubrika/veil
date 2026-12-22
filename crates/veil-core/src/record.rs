@@ -20,7 +20,7 @@ use crate::sealed::{BlobRef, SealedBlobRef, SealedRecord};
 use crate::suite::HASH_LEN;
 use crate::{Error, Identity, Result};
 use data_encoding::BASE64_NOPAD;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 /// The only keyring KDF suite 1 defines. It is named in the record so a later
 /// suite can change it.
@@ -193,7 +193,10 @@ impl Record {
                     .iter()
                     .map(|p| {
                         let p = p.as_object().ok_or(Error::Malformed("predecessor"))?;
-                        Ok(Predecessor { verification_key: get_bytes(p, "verificationKey")?, signature: get_bytes(p, "signature")? })
+                        Ok(Predecessor {
+                            verification_key: get_bytes(p, "verificationKey")?,
+                            signature: get_bytes(p, "signature")?,
+                        })
                     })
                     .collect::<Result<_>>()?,
                 signature: get_bytes(o, "signature")?,
@@ -277,7 +280,11 @@ fn put_box(v: &mut Value, b: &SealedBox) {
 }
 
 fn get_box(o: &Map<String, Value>) -> Result<SealedBox> {
-    Ok(SealedBox { salt: fixed(o, "salt")?, commitment: fixed(o, "commitment")?, ciphertext: get_bytes(o, "ciphertext")? })
+    Ok(SealedBox {
+        salt: fixed(o, "salt")?,
+        commitment: fixed(o, "commitment")?,
+        ciphertext: get_bytes(o, "ciphertext")?,
+    })
 }
 
 fn parse_blob(v: &Value) -> Result<BlobRef> {

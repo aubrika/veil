@@ -3,12 +3,12 @@
 //! told to misbehave: withhold a record, serve an old snapshot, or alter a
 //! record. Veil's guarantees must hold against all three.
 
-use veil_client::host::{Host, Repo, Write, MAX_JSON_BODY, MAX_WRITES_PER_COMMIT};
-use veil_client::{ClientError, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
+use veil_client::host::{Host, MAX_JSON_BODY, MAX_WRITES_PER_COMMIT, Repo, Write};
+use veil_client::{ClientError, Result};
 use veil_core::sealed::BlobRef;
 
 /// One repository's contents.
@@ -126,7 +126,8 @@ impl MemoryHost {
     /// if one is set), along with the set of withheld records.
     fn view<T>(&self, did: &str, f: impl FnOnce(&RepoState, &BTreeSet<(String, String, String)>) -> T) -> Result<T> {
         let st = self.state.lock().unwrap();
-        let repo = st.stale.get(did).or_else(|| st.repos.get(did)).ok_or_else(|| ClientError::NotFound(did.to_string()))?;
+        let repo =
+            st.stale.get(did).or_else(|| st.repos.get(did)).ok_or_else(|| ClientError::NotFound(did.to_string()))?;
         Ok(f(repo, &st.withheld))
     }
 }

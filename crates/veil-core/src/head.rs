@@ -113,7 +113,14 @@ impl Head {
     }
 
     /// Builds and signs a head over `index`.
-    pub fn create(sk: &SigningKey, counter: u64, locator: &str, index: &Index, index_blob: Option<BlobRef>, rng: &mut impl Rng) -> Self {
+    pub fn create(
+        sk: &SigningKey,
+        counter: u64,
+        locator: &str,
+        index: &Index,
+        index_blob: Option<BlobRef>,
+        rng: &mut impl Rng,
+    ) -> Self {
         let mut h = Head {
             suite: SUITE_1,
             identity: sk.identity(),

@@ -8,7 +8,7 @@
 //! derived from a recovery passphrase with Argon2id. The Argon2id parameters
 //! are stored in the record, so they can change without a format change.
 
-use crate::seal::{pad, unpad, Part, Position, SealedBox, LENGTH_PREFIX_LEN};
+use crate::seal::{LENGTH_PREFIX_LEN, Part, Position, SealedBox, pad, unpad};
 use crate::suite::*;
 use crate::{Error, Identity, Result, Rng};
 use serde::{Deserialize, Serialize};
@@ -32,10 +32,8 @@ impl<const N: usize> Serialize for Bytes<N> {
 impl<'de, const N: usize> Deserialize<'de> for Bytes<N> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         let b = serde_bytes::ByteBuf::deserialize(d)?;
-        let a: [u8; N] = b
-            .as_slice()
-            .try_into()
-            .map_err(|_| serde::de::Error::invalid_length(b.len(), &"fixed-length bytes"))?;
+        let a: [u8; N] =
+            b.as_slice().try_into().map_err(|_| serde::de::Error::invalid_length(b.len(), &"fixed-length bytes"))?;
         Ok(Bytes(a))
     }
 }
@@ -287,12 +285,24 @@ pub struct KeyringRecord {
 impl KeyringRecord {
     /// Seals `keyring` under `key`, which `kdf` derives from the passphrase.
     /// The record sits at `<ns>.keyring/self` in `owner`'s Veil.
-    pub fn seal(keyring: &Keyring, key: &[u8; 32], kdf: KdfParams, owner: &Identity, rng: &mut impl Rng) -> Result<Self> {
+    pub fn seal(
+        keyring: &Keyring,
+        key: &[u8; 32],
+        kdf: KdfParams,
+        owner: &Identity,
+        rng: &mut impl Rng,
+    ) -> Result<Self> {
         let cbor = keyring.to_cbor();
         let steps = (cbor.len() + LENGTH_PREFIX_LEN + TAG_LEN).div_ceil(KEYRING_STEP);
         let pt = pad(&cbor, steps * KEYRING_STEP - TAG_LEN)?;
         let collection = crate::nsid::keyring();
-        let pos = Position { suite: SUITE_1, author: owner, collection: &collection, rkey: crate::nsid::SELF, part: Part::Record };
+        let pos = Position {
+            suite: SUITE_1,
+            author: owner,
+            collection: &collection,
+            rkey: crate::nsid::SELF,
+            part: Part::Record,
+        };
         Ok(KeyringRecord { suite: SUITE_1, kdf, sealed: SealedBox::seal(SUITE_1, key, &pos.aad(), &pt, rng) })
     }
 
@@ -302,7 +312,13 @@ impl KeyringRecord {
             return Err(Error::Malformed("keyring size"));
         }
         let collection = crate::nsid::keyring();
-        let pos = Position { suite: self.suite, author: owner, collection: &collection, rkey: crate::nsid::SELF, part: Part::Record };
+        let pos = Position {
+            suite: self.suite,
+            author: owner,
+            collection: &collection,
+            rkey: crate::nsid::SELF,
+            part: Part::Record,
+        };
         let pt = self.sealed.open(self.suite, key, &pos.aad())?;
         Keyring::from_cbor(&unpad(&pt)?)
     }

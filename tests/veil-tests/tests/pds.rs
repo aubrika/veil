@@ -5,12 +5,12 @@
 
 use veil_client::host::{Host, Repo, Write};
 use veil_client::reader::fetch_reader_key;
-use veil_client::xrpc::{random_handle, XrpcHost, XrpcRepo};
+use veil_client::xrpc::{XrpcHost, XrpcRepo, random_handle};
 use veil_client::*;
 use veil_core::delivery::kind;
 use veil_core::keyring::{KdfParams, Keyring};
 use veil_core::keys::DecryptionKey;
-use veil_core::{nsid, OsRng};
+use veil_core::{OsRng, nsid};
 
 /// The password of every account these tests create.
 const PASSWORD: &str = "password-for-tests";
@@ -82,7 +82,9 @@ fn end_to_end_on_a_real_pds() {
 fn apply_writes_is_atomic() {
     let a = Owner::create(account(), OsRng, store()).unwrap();
     let repo = a.repo();
-    let probe = veil_core::record::Record::Link(veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:probe".into() });
+    let probe = veil_core::record::Record::Link(veil_core::link::LinkRecord::Acknowledgement {
+        account: "did:plc:probe".into(),
+    });
     let head = repo.get_record(&repo.did(), &nsid::head(), "self").unwrap().unwrap();
     let result = repo.apply_writes(
         &[
@@ -93,7 +95,10 @@ fn apply_writes_is_atomic() {
         None,
     );
     assert!(result.is_err());
-    assert!(repo.get_record(&repo.did(), &nsid::link(), "probe").unwrap().is_none(), "first write of a failed batch was applied");
+    assert!(
+        repo.get_record(&repo.did(), &nsid::link(), "probe").unwrap().is_none(),
+        "first write of a failed batch was applied"
+    );
 }
 
 #[test]

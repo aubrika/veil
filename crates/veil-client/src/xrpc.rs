@@ -2,7 +2,7 @@
 
 use crate::host::{Host, Repo, Write};
 use crate::{ClientError, Result};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use veil_core::sealed::BlobRef;
 
 /// Read access to the repositories on one PDS.

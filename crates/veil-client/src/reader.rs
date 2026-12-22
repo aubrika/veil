@@ -9,7 +9,7 @@
 //! 5. Build the candidate locks and open every sealed record one matches.
 
 use crate::host::Host;
-use crate::owner::{ack_rkey, ReaderKey};
+use crate::owner::{ReaderKey, ack_rkey};
 use crate::{ClientError, Result};
 use std::collections::BTreeSet;
 use veil_core::delivery::Delivery;
@@ -21,7 +21,7 @@ use veil_core::lock::candidate_locks;
 use veil_core::nsid;
 use veil_core::record::Record;
 use veil_core::seal::{Part, Position};
-use veil_core::sealed::{open_blob, open_content, SealedBlobRef};
+use veil_core::sealed::{SealedBlobRef, open_blob, open_content};
 use veil_core::{Address, Identity, ReaderId};
 use zeroize::Zeroizing;
 
@@ -121,7 +121,13 @@ impl Opened {
         let r = rec.blobs.get(i).ok_or_else(|| ClientError::NotFound("blob".into()))?;
         let bytes = host.get_blob(&self.did, &r.blob.cid)?;
         let coll = nsid::sealed();
-        let pos = Position { suite: veil_core::suite::SUITE_1, author: &self.root, collection: &coll, rkey: &rec.rkey, part: Part::Record };
+        let pos = Position {
+            suite: veil_core::suite::SUITE_1,
+            author: &self.root,
+            collection: &coll,
+            rkey: &rec.rkey,
+            part: Part::Record,
+        };
         Ok(open_blob(&rec.lock, &pos, i as u32, r, &bytes)?)
     }
 }
@@ -173,7 +179,8 @@ fn covered(
     for (rkey, json) in host.list_records(did, collection)? {
         // A record that does not parse, or whose hash is not the one the index
         // lists, is not covered.
-        let record = Record::from_json(collection, &json).ok().filter(|r| index.get(collection, &rkey) == Some(&r.hash()));
+        let record =
+            Record::from_json(collection, &json).ok().filter(|r| index.get(collection, &rkey) == Some(&r.hash()));
         match record {
             Some(r) => {
                 seen.insert(rkey.clone());
@@ -199,7 +206,13 @@ fn covered(
 /// record or head is older than one seen before. Records the host withholds,
 /// or serves without the index covering them, are reported in [`Opened`]
 /// rather than as errors.
-pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Target, opts: &OpenOptions) -> Result<Opened> {
+pub fn open_veil(
+    host: &impl Host,
+    keyring: &mut Keyring,
+    me: &Me,
+    target: &Target,
+    opts: &OpenOptions,
+) -> Result<Opened> {
     // Step 1: follow the locator to the key record, and check the record
     // against the identity we expect it to lead from.
     //
@@ -256,7 +269,8 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
         // The record must also lead from the identity this keyring pinned
         // last. An older record would undo a succession.
         if pinned != expected {
-            kr.verify_against(&pinned).map_err(|_| ClientError::Invalid("key record predates the pinned identity".into()))?;
+            kr.verify_against(&pinned)
+                .map_err(|_| ClientError::Invalid("key record predates the pinned identity".into()))?;
         }
         if kr.identity() == pinned && kr.seq < known.key_seq {
             return Err(veil_core::Error::Rollback { got: kr.seq, seen: known.key_seq }.into());
@@ -468,7 +482,13 @@ pub enum LinkStatus {
 }
 
 /// Checks a public link, or a private one against a Veil this reader can open.
-pub fn check_link(host: &impl Host, keyring: &mut Keyring, me: &Me, account: &str, candidate: Option<&Address>) -> Result<LinkStatus> {
+pub fn check_link(
+    host: &impl Host,
+    keyring: &mut Keyring,
+    me: &Me,
+    account: &str,
+    candidate: Option<&Address>,
+) -> Result<LinkStatus> {
     let Some(Record::Link(l)) = fetch_record(host, account, &nsid::link(), nsid::SELF)? else {
         return Ok(LinkStatus::None);
     };

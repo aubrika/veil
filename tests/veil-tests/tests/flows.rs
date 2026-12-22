@@ -1,15 +1,15 @@
 //! End-to-end flows on the in-memory host, including a hostile host.
 
 use veil_client::host::Repo;
-use veil_tests::memory::{MemoryHost, MemoryRepo};
-use veil_client::reader::{check_link, fetch_reader_key, LinkStatus, LockKey};
+use veil_client::reader::{LinkStatus, LockKey, check_link, fetch_reader_key};
 use veil_client::*;
 use veil_core::delivery::kind;
-use veil_core::keyring::{KdfParams, Keyring};
 use veil_core::keyrecord::Succession;
+use veil_core::keyring::{KdfParams, Keyring};
 use veil_core::keys::DecryptionKey;
-use veil_core::{nsid, Address, OsRng};
+use veil_core::{Address, OsRng, nsid};
 use veil_tests::TestRng;
+use veil_tests::memory::{MemoryHost, MemoryRepo};
 
 type TestOwner = Owner<MemoryRepo, OsRng>;
 
@@ -104,7 +104,8 @@ fn removal_and_revocation() {
 
     // Remove Bob from the circle. The circle's records are sealed again, so
     // Bob can no longer open them and Carol still can.
-    let deliveries_before: Vec<_> = host.snapshot("did:plc:a").records.keys().filter(|k| k.0 == nsid::delivery()).cloned().collect();
+    let deliveries_before: Vec<_> =
+        host.snapshot("did:plc:a").records.keys().filter(|k| k.0 == nsid::delivery()).cloned().collect();
     a.remove(&bid, circle).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"after", &[]).unwrap();
     a.commit().unwrap();
@@ -417,7 +418,9 @@ fn many_readers_split_commits() {
     for (reader, expected_records) in [(0, 0), (1, 1), (399, 1)] {
         let (dk, _) = &readers[reader];
         let mut kr = Keyring::new();
-        let o = open_veil(&host, &mut kr, &Me::bare(dk.clone()), &Target::Address(a.address()), &OpenOptions::default()).unwrap();
+        let o =
+            open_veil(&host, &mut kr, &Me::bare(dk.clone()), &Target::Address(a.address()), &OpenOptions::default())
+                .unwrap();
         assert_eq!(o.records.len(), expected_records, "reader {reader}");
     }
 }
@@ -452,8 +455,13 @@ fn links() {
     assert_eq!(check_link(&host, kr, &me, "did:plc:social", None).unwrap(), LinkStatus::Confirmed(a.address()));
     // Another account points at A's Veil, and A has not acknowledged it.
     let liar = host.create_repo("did:plc:liar");
-    let ptr = veil_core::record::Record::Link(veil_core::link::LinkRecord::PublicPointer { veil: a.address().to_string() });
-    liar.apply_writes(&[veil_client::host::Write::Create { collection: nsid::link(), rkey: "self".into(), value: ptr.to_json() }], None).unwrap();
+    let ptr =
+        veil_core::record::Record::Link(veil_core::link::LinkRecord::PublicPointer { veil: a.address().to_string() });
+    liar.apply_writes(
+        &[veil_client::host::Write::Create { collection: nsid::link(), rkey: "self".into(), value: ptr.to_json() }],
+        None,
+    )
+    .unwrap();
     assert_eq!(check_link(&host, kr, &me, "did:plc:liar", None).unwrap(), LinkStatus::Unacknowledged(a.address()));
 
     // Private link, visible to one circle.
@@ -464,7 +472,10 @@ fn links() {
     a.link_private(&other, circle).unwrap();
     a.commit().unwrap();
     let (kr, me) = b.reader_parts();
-    assert_eq!(check_link(&host, kr, &me, "did:plc:other", Some(&a.address())).unwrap(), LinkStatus::Confirmed(a.address()));
+    assert_eq!(
+        check_link(&host, kr, &me, "did:plc:other", Some(&a.address())).unwrap(),
+        LinkStatus::Confirmed(a.address())
+    );
     let mut c = veil(&host, "did:plc:c");
     let (kr, me) = c.reader_parts();
     assert_eq!(check_link(&host, kr, &me, "did:plc:other", Some(&a.address())).unwrap(), LinkStatus::Private);
@@ -475,7 +486,8 @@ fn links() {
 fn deterministic_rng_is_test_only_but_works() {
     let host = MemoryHost::new();
     let a = Owner::create(host.create_repo("did:plc:t"), TestRng::new(b"x"), KeyringStore::Elsewhere).unwrap();
-    let b = Owner::create(MemoryHost::new().create_repo("did:plc:t"), TestRng::new(b"x"), KeyringStore::Elsewhere).unwrap();
+    let b =
+        Owner::create(MemoryHost::new().create_repo("did:plc:t"), TestRng::new(b"x"), KeyringStore::Elsewhere).unwrap();
     assert_eq!(a.identity(), b.identity());
 }
 
