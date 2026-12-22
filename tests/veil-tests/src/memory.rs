@@ -7,9 +7,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
-use veil_client::host::{Host, MAX_JSON_BODY, MAX_WRITES_PER_COMMIT, Repo, Write};
-use veil_client::{ClientError, Result};
-use veil_core::sealed::BlobRef;
+use veil_pds_client::host::{Host, MAX_JSON_BODY, MAX_WRITES_PER_COMMIT, Repo, Write};
+use veil_pds_client::{ClientError, Result};
+use veil_pds_core::sealed::BlobRef;
 
 /// One repository's contents.
 #[derive(Clone, Default, Debug)]

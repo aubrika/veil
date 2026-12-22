@@ -59,7 +59,7 @@ jobs:
       - run: cargo run -p veil-tests --example tour --locked
 
   # Checks that the algorithms can be swapped in `suite/fusebox.rs` alone, with
-  # veil-core's test-only second suite.
+  # veil-pds-core's test-only second suite.
   swap:
     runs-on: ubuntu-latest
     steps:
@@ -72,7 +72,7 @@ jobs:
       - run: cargo test -p veil-tests --locked --features swap-read --test swap
       # The second suite as the one the client writes: every flow, unchanged.
       - run: cargo test -p veil-tests --locked --features swap --test swap --test flows --test review --test slots --test namespace --test hostile
-      - run: cargo clippy -p veil-core -p veil-tests --all-targets --locked --features veil-tests/swap -- -D warnings
+      - run: cargo clippy -p veil-pds-core -p veil-tests --all-targets --locked --features veil-tests/swap -- -D warnings
 
   conformance-ts:
     runs-on: ubuntu-latest

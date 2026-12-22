@@ -1,5 +1,5 @@
 [package]
-name = "veil-core"
+name = "veil-pds-core"
 description = "Veil record formats and cryptography (suite 1)."
 version.workspace = true
 edition.workspace = true

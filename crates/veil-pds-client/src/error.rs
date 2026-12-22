@@ -2,12 +2,12 @@
 
 use thiserror::Error;
 
-/// Every failure in veil-client.
+/// Every failure in veil-pds-client.
 #[derive(Debug, Error)]
 pub enum ClientError {
     /// A record or key failed a check, or could not be sealed or opened.
     #[error(transparent)]
-    Core(#[from] veil_core::Error),
+    Core(#[from] veil_pds_core::Error),
     /// The host could not be reached, or refused or failed a request.
     #[error("host: {0}")]
     Host(String),

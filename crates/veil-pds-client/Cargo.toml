@@ -1,5 +1,5 @@
 [package]
-name = "veil-client"
+name = "veil-pds-client"
 description = "Veil client: owner and reader flows over any atproto host."
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-veil-core.workspace = true
+veil-pds-core.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true

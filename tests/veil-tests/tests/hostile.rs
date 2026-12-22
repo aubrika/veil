@@ -19,24 +19,24 @@
 
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use veil_client::reader::{check_link, fetch_reader_key};
-use veil_client::*;
-use veil_core::address::rkey_from_bytes;
-use veil_core::delivery::{DELIVERY_PLAINTEXT_LEN, DeliveryRecord, kind};
-use veil_core::grant::{GrantPage, seal_entry};
-use veil_core::head::{Head, Index};
-use veil_core::kdf::{hash, label};
-use veil_core::keyrecord::KeyRecord;
-use veil_core::keyring::{KdfParams, Keyring, RecoveryKey};
-use veil_core::keys::{EncryptionKey, SigningKey};
-use veil_core::link::PrivateAck;
-use veil_core::lock::lock;
-use veil_core::pair::{delivery_key, delivery_rkey};
-use veil_core::record::Record;
-use veil_core::seal::{Part, Position, SealedBox, pad, unpad};
-use veil_core::sealed::{BlobRef, RECORD_SIZES, SealedBlobRef, SealedRecord};
-use veil_core::suite::TAG_LEN;
-use veil_core::{Address, Identity, Namespace, OsRng, ReaderId, Rng, SUITE};
+use veil_pds_client::reader::{check_link, fetch_reader_key};
+use veil_pds_client::*;
+use veil_pds_core::address::rkey_from_bytes;
+use veil_pds_core::delivery::{DELIVERY_PLAINTEXT_LEN, DeliveryRecord, kind};
+use veil_pds_core::grant::{GrantPage, seal_entry};
+use veil_pds_core::head::{Head, Index};
+use veil_pds_core::kdf::{hash, label};
+use veil_pds_core::keyrecord::KeyRecord;
+use veil_pds_core::keyring::{KdfParams, Keyring, RecoveryKey};
+use veil_pds_core::keys::{EncryptionKey, SigningKey};
+use veil_pds_core::link::PrivateAck;
+use veil_pds_core::lock::lock;
+use veil_pds_core::pair::{delivery_key, delivery_rkey};
+use veil_pds_core::record::Record;
+use veil_pds_core::seal::{Part, Position, SealedBox, pad, unpad};
+use veil_pds_core::sealed::{BlobRef, RECORD_SIZES, SealedBlobRef, SealedRecord};
+use veil_pds_core::suite::TAG_LEN;
+use veil_pds_core::{Address, Identity, Namespace, OsRng, ReaderId, Rng, SUITE};
 use veil_tests::memory::{MemoryHost, MemoryRepo, RepoState, blob_cid};
 use veil_tests::{TestRng, ns, nsid};
 
@@ -188,7 +188,7 @@ fn parsers_take_any_text_and_bytes() {
                     let _ = g.validate();
                 }
                 Record::Delivery(d) => {
-                    let _ = veil_core::delivery::Delivery::open(&ns(), d, &world.pair_key, &world.root, "x");
+                    let _ = veil_pds_core::delivery::Delivery::open(&ns(), d, &world.pair_key, &world.root, "x");
                 }
                 _ => {}
             }

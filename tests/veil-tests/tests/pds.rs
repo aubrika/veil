@@ -3,14 +3,14 @@
 //!
 //!   VEIL_PDS_URL=http://localhost:PORT cargo test -p veil-tests --test pds -- --ignored --test-threads 1
 
-use veil_client::host::{Host, Repo, Write};
-use veil_client::reader::fetch_reader_key;
-use veil_client::xrpc::{XrpcHost, XrpcRepo, random_handle};
-use veil_client::*;
-use veil_core::OsRng;
-use veil_core::delivery::kind;
-use veil_core::keyring::{KdfParams, Keyring};
-use veil_core::keys::DecryptionKey;
+use veil_pds_client::host::{Host, Repo, Write};
+use veil_pds_client::reader::fetch_reader_key;
+use veil_pds_client::xrpc::{XrpcHost, XrpcRepo, random_handle};
+use veil_pds_client::*;
+use veil_pds_core::OsRng;
+use veil_pds_core::delivery::kind;
+use veil_pds_core::keyring::{KdfParams, Keyring};
+use veil_pds_core::keys::DecryptionKey;
 use veil_tests::{ns, nsid};
 
 /// The password of every account these tests create.
@@ -83,7 +83,7 @@ fn end_to_end_on_a_real_pds() {
 fn apply_writes_is_atomic() {
     let a = Owner::create(&ns(), account(), OsRng, store()).unwrap();
     let repo = a.repo();
-    let probe = veil_core::record::Record::Link(veil_core::link::LinkRecord::Acknowledgement {
+    let probe = veil_pds_core::record::Record::Link(veil_pds_core::link::LinkRecord::Acknowledgement {
         account: "did:plc:probe".into(),
     });
     let head = repo.get_record(&repo.did(), &nsid::head(), "self").unwrap().unwrap();

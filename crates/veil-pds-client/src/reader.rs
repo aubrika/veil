@@ -12,18 +12,18 @@ use crate::host::Host;
 use crate::owner::{ReaderKey, ack_rkey, require_listed};
 use crate::{ClientError, Result};
 use std::collections::BTreeSet;
-use veil_core::delivery::Delivery;
-use veil_core::head::{Head, Index};
-use veil_core::keyrecord::KeyRecord;
-use veil_core::keyring::{Bytes, DeliveredKey, Keyring, PairKeyEntry, Succession};
-use veil_core::keys::{DecryptionKey, EncryptionKey};
-use veil_core::link::{LinkRecord, PrivateAck};
-use veil_core::lock::{CandidateLock, candidate_locks};
-use veil_core::nsid;
-use veil_core::record::Record;
-use veil_core::seal::{Part, Position};
-use veil_core::sealed::{Content, SealedBlobRef, open_blob, open_record, open_slots};
-use veil_core::{Address, Identity, Namespace, ReaderId, SuiteId};
+use veil_pds_core::delivery::Delivery;
+use veil_pds_core::head::{Head, Index};
+use veil_pds_core::keyrecord::KeyRecord;
+use veil_pds_core::keyring::{Bytes, DeliveredKey, Keyring, PairKeyEntry, Succession};
+use veil_pds_core::keys::{DecryptionKey, EncryptionKey};
+use veil_pds_core::link::{LinkRecord, PrivateAck};
+use veil_pds_core::lock::{CandidateLock, candidate_locks};
+use veil_pds_core::nsid;
+use veil_pds_core::record::Record;
+use veil_pds_core::seal::{Part, Position};
+use veil_pds_core::sealed::{Content, SealedBlobRef, open_blob, open_record, open_slots};
+use veil_pds_core::{Address, Identity, Namespace, ReaderId, SuiteId};
 use zeroize::Zeroizing;
 
 /// A reader: their root identity (or bare-key id) and decryption keys,
@@ -41,7 +41,7 @@ pub struct Me {
 impl Me {
     /// A reader with no Veil, addressed by a bare encryption key.
     pub fn bare(dk: DecryptionKey) -> Self {
-        Me { id: veil_core::address::reader_id_of_bare_key(dk.suite(), &dk.encryption_key().0), keys: vec![dk] }
+        Me { id: veil_pds_core::address::reader_id_of_bare_key(dk.suite(), &dk.encryption_key().0), keys: vec![dk] }
     }
 }
 
@@ -150,7 +150,7 @@ pub struct Opened {
     /// The head counter is the same as on the last visit.
     pub unchanged: bool,
     /// The successions the key record showed.
-    pub successions: Vec<veil_core::keyrecord::Succession>,
+    pub successions: Vec<veil_pds_core::keyrecord::Succession>,
     /// Whether this owner has given this reader any visibility (steps 3–4).
     pub has_pair_key: bool,
     /// How many audience keys this reader's deliveries carried.
@@ -245,9 +245,9 @@ pub fn fetch_reader_key(host: &impl Host, ns: &Namespace, address: &Address) -> 
 
 /// A key record that does not lead from the expected identity belongs to
 /// another Veil. Every other failure keeps its own error.
-fn wrong_veil(e: veil_core::Error) -> ClientError {
+fn wrong_veil(e: veil_pds_core::Error) -> ClientError {
     match e {
-        veil_core::Error::IdentityMismatch => ClientError::WrongVeil,
+        veil_pds_core::Error::IdentityMismatch => ClientError::WrongVeil,
         e => e.into(),
     }
 }
@@ -382,7 +382,7 @@ pub fn open_veil(
         // Two different successors of one identity: stop and warn.
         for new in &checked.successions {
             if known.successions.iter().any(|s| s.from.0 == new.from.0 && s.to.0 != new.to.0) {
-                return Err(veil_core::Error::SuccessionConflict.into());
+                return Err(veil_pds_core::Error::SuccessionConflict.into());
             }
         }
         // The record must also lead from the identity this keyring pinned
@@ -391,13 +391,13 @@ pub fn open_veil(
         // the pinned identity under another suite can only be a forgery made
         // with that suite's hash.
         kr.verify_against(&pinned, pinned_suite(&pinned)?).map_err(|e| match e {
-            veil_core::Error::IdentityMismatch => {
+            veil_pds_core::Error::IdentityMismatch => {
                 ClientError::Invalid("key record predates the pinned identity".into())
             }
             e => e.into(),
         })?;
         if kr.identity() == pinned && kr.seq < known.key_seq {
-            return Err(veil_core::Error::Rollback { got: kr.seq, seen: known.key_seq }.into());
+            return Err(veil_pds_core::Error::Rollback { got: kr.seq, seen: known.key_seq }.into());
         }
     }
     let root = checked.root;
