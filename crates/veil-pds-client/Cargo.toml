@@ -5,7 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = true
+readme = "README.md"
+keywords = ["atproto", "encryption", "pds", "post-quantum", "privacy"]
+categories = ["cryptography"]
 
 [dependencies]
 veil-pds-core.workspace = true

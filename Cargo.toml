@@ -3,15 +3,16 @@ resolver = "3"
 members = ["crates/veil-pds-core", "crates/veil-pds-client", "tests/veil-tests", "tests/conformance"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 license = "MPL-2.0"
 repository = "https://github.com/aubrika/veil"
-# Not on crates.io yet.
+# The two library crates override this. The test crates are never published.
 publish = false
 
 [workspace.dependencies]
-veil-pds-core = { path = "crates/veil-pds-core" }
+# An exact version: releases make no promise of compatibility.
+veil-pds-core = { path = "crates/veil-pds-core", version = "=1.0.1" }
 veil-pds-client = { path = "crates/veil-pds-client" }
 veil-tests = { path = "tests/veil-tests" }
 hpke-rs = { version = "0.8.3", features = ["draft-ietf-hpke-pq", "libcrux"] }
