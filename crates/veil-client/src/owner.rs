@@ -1451,8 +1451,10 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// Changes keys and seals again every record they lock:
     ///
     /// 1. Reads every record in the catalog whose lock, or the lock of one of
-    ///    whose nested slots, has a part matching `pred`, while the old keys
-    ///    still open it.
+    ///    whose nested slots, has a part matching `pred`, and every record
+    ///    with nested slots, while the old keys still open them. Sealing
+    ///    every record with slots again, whatever its locks, keeps which
+    ///    records hold a used slot from showing in which ones are rewritten.
     /// 2. Calls `mutate`, which replaces or removes keys in the keyring.
     /// 3. Seals each record read in step 1 again, slots included, under the
     ///    same key references, which now resolve to the new keys. A record
@@ -1480,7 +1482,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         let mut affected = Vec::new();
         let touches = |c: &CatalogEntry| {
             let slot_parts = c.slots.iter().flat_map(|s| s.locks.iter().flatten().flatten());
-            c.lock.iter().chain(slot_parts).any(&pred)
+            c.slots.is_some() || c.lock.iter().chain(slot_parts).any(&pred)
         };
         for entry in self.keyring.catalog.iter().filter(|c| touches(c)) {
             let lock = entry.lock.iter().map(KeyRef::from_part).collect::<Result<Vec<_>>>()?;

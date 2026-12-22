@@ -111,8 +111,9 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
   opens the parts their keys allow; from outside it looks like any other
   record; a reader removed from a circle cannot open the circle's slot
   afterwards; revoking a reader empties their slot and keeps the record;
-  slots come through a restore; every rewrite replaces every slot; and a slot
-  is bound to its layout, record and position.
+  slots come through a restore; every rewrite replaces every slot; every key
+  replacement rewrites every record with slots, so which records hold a used
+  slot does not show; and a slot is bound to its layout, record and position.
 - **Swap.** No algorithm crate is used outside `suite/`; every record written
   carries the active suite; a suite a build lacks is refused; a pinned Veil is
   refused under another suite; with a second

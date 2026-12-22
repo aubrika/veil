@@ -230,6 +230,36 @@ fn a_removed_reader_cannot_open_a_slot_afterwards() {
     assert_eq!(&with(audience_key(&p.owner, p.circle)).unwrap()[..], b"circle section");
 }
 
+/// A key replacement seals every record with slots again, not only those
+/// whose locks hold the replaced key. Otherwise which records it rewrote
+/// would tell a reader who holds only a record's lock that the record has a
+/// used slot, and when that slot's audience changed. A record without slots
+/// has nothing to hide this way, and is left as it is.
+#[test]
+fn a_key_replacement_rewrites_every_record_with_slots() {
+    let mut p = profile();
+    let unused: [Option<Slot>; 2] = [None, None];
+    let empty = p
+        .owner
+        .publish_slotted(
+            &[KeyRef::Audience(p.members)],
+            b"two unused slots",
+            &Slots { size: SLOT_SIZE, slots: &unused },
+            &[],
+        )
+        .unwrap();
+    let plain = p.owner.publish(&[KeyRef::Audience(p.members)], b"no slots", &[]).unwrap();
+    p.owner.commit().unwrap();
+    let stored = |p: &Profile, rkey: &str| p.host.get_record("did:plc:owner", &nsid::sealed(), rkey).unwrap().unwrap();
+    let (empty_before, plain_before) = (stored(&p, &empty), stored(&p, &plain));
+
+    p.owner.remove(&p.friend_id, p.circle).unwrap();
+    p.owner.commit().unwrap();
+    assert_ne!(stored(&p, &empty), empty_before, "the record whose slots are all unused was sealed again");
+    assert_eq!(stored(&p, &plain), plain_before, "the record without slots was not");
+    assert_eq!(&p.owner.read(&empty).unwrap().content[..], b"two unused slots");
+}
+
 /// Revoking a reader removes their pair key for good. A slot locked with it
 /// cannot be sealed again, so it becomes unused. The rest of the record stays.
 #[test]

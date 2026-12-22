@@ -160,9 +160,14 @@ other: a reader whose lock matches the commitment tries `part` 0, then `part` 3.
 A slot is inside the record's ciphertext, so its readers need the record's lock
 as well as the slot's. Whoever lacks the record's lock sees one padded
 ciphertext. Whoever has it sees `count` and `slot_size`, and cannot tell a used
-slot from an unused one or what locks any of them, as long as the writer seals
-every slot again on every rewrite. A record type should fix its `count` and
-`slot_size`, so that the shape says nothing about what a record holds.
+slot from an unused one or what locks any of them, in one version of the
+record or across versions, as long as the writer seals every slot again on
+every rewrite and rewrites every record with slots whenever it replaces a key,
+whether or not that key is in one of the record's locks. A writer that
+rewrote only the records under the replaced key would show a reader with only
+the record's lock that the record has a used slot, and when its audience
+changed. A record type should fix its `count` and `slot_size`, so that the
+shape says nothing about what a record holds.
 
 Blobs are sealed under the record's lock.
 
