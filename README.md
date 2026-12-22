@@ -69,5 +69,10 @@ let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address)
   reader and, as the specification says, not by a first-time one), a locator that
   leads to another Veil, a forged head, and a second successor signed with a
   stolen key.
+- **Review.** One group of tests for each finding of the December 2026 review:
+  a key record that claims a root it has no signed succession from, a keyring
+  older than the head, a keyring record or key record the head does not cover,
+  Argon2id parameters changed by the host, imported audience keys, a write from
+  another device between two of this one's, and the 32-key delivery limit.
 - **Real PDS.** Atomic writes, `swapCommit`, blob deletion, more than 200 writes,
   restore, and byte-exact round trips.

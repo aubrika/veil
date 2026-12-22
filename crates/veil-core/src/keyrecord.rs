@@ -69,6 +69,9 @@ impl KeyRecord {
     /// The first identity in the succession chain. Derivations and associated
     /// data bind this, not the current identity, so a planned succession
     /// changes signatures only and does not require rewriting the Veil.
+    ///
+    /// This reads the record as written. Only a record that has passed
+    /// [`verify_self`](Self::verify_self) proves the root it names.
     pub fn root_identity(&self) -> Identity {
         self.predecessors
             .first()
@@ -133,16 +136,42 @@ impl KeyRecord {
         Ok(Self::create(new_sk, ek, 0, chain, rng))
     }
 
-    /// Checks sizes and the self-signature. Does not check any identity.
+    /// Checks sizes, the self-signature and every link of the succession
+    /// chain. Does not check any identity.
+    ///
+    /// The whole chain is checked, not only the part a reader has pinned. The
+    /// first identity in it is the root that derivations and associated data
+    /// bind, so a record must not be able to name a root that never signed a
+    /// succession to it.
     pub fn verify_self(&self) -> Result<()> {
         check(self.suite)?;
         let vk = VerificationKey::from_bytes(&self.verification_key)?;
         EncryptionKey::from_bytes(&self.encryption_key)?;
-        vk.verify(label::SIG_KEY_RECORD, &self.signed_bytes(), &self.signature)
+        vk.verify(label::SIG_KEY_RECORD, &self.signed_bytes(), &self.signature)?;
+        let mut seen = vec![self.identity()];
+        for (i, p) in self.predecessors.iter().enumerate() {
+            // A key that appears twice would make "the identity pinned" ambiguous.
+            let id = Identity::of_verification_key(self.suite, &p.verification_key);
+            if seen.contains(&id) {
+                return Err(Error::Malformed("succession chain repeats a key"));
+            }
+            seen.push(id);
+            // Predecessor `i` must have signed the verification key that
+            // comes after it.
+            let next_vk = match self.predecessors.get(i + 1) {
+                Some(next) => &next.verification_key,
+                None => &self.verification_key,
+            };
+            let vk = VerificationKey::from_bytes(&p.verification_key)?;
+            vk.verify(label::SIG_SUCCESSION, &succession_message(self.suite, next_vk), &p.signature)?;
+        }
+        Ok(())
     }
 
     /// Accepts the record only if its verification key hashes to `pinned`, or
-    /// if a valid succession chain leads from `pinned` to it.
+    /// if its succession chain leads from `pinned` to it. Every link of the
+    /// chain has been checked by [`verify_self`](Self::verify_self), so the
+    /// root this returns is one the chain proves.
     pub fn verify_against(&self, pinned: &Identity) -> Result<VerifiedKey> {
         self.verify_self()?;
         // Every identity in the chain, oldest first, ending with the current one.
@@ -150,19 +179,7 @@ impl KeyRecord {
             self.predecessors.iter().map(|p| Identity::of_verification_key(self.suite, &p.verification_key)).collect();
         ids.push(self.identity());
         let start = ids.iter().position(|i| i == pinned).ok_or(Error::IdentityMismatch)?;
-        // Check each link from the pinned identity onward: predecessor `i`
-        // must have signed the verification key that comes after it.
-        let mut successions = Vec::new();
-        for i in start..self.predecessors.len() {
-            let p = &self.predecessors[i];
-            let next_vk = match self.predecessors.get(i + 1) {
-                Some(next) => &next.verification_key,
-                None => &self.verification_key,
-            };
-            let vk = VerificationKey::from_bytes(&p.verification_key)?;
-            vk.verify(label::SIG_SUCCESSION, &succession_message(self.suite, next_vk), &p.signature)?;
-            successions.push(Succession { from: ids[i], to: ids[i + 1] });
-        }
+        let successions = ids[start..].windows(2).map(|pair| Succession { from: pair[0], to: pair[1] }).collect();
         Ok(VerifiedKey {
             identity: self.identity(),
             root: self.root_identity(),

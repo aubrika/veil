@@ -202,7 +202,7 @@ impl Repo for MemoryRepo {
         Ok(st.repos.get(&self.did).map(|r| format!("commit-{}", r.commit)))
     }
 
-    fn apply_writes(&self, writes: &[Write], swap_commit: Option<&str>) -> Result<()> {
+    fn apply_writes(&self, writes: &[Write], swap_commit: Option<&str>) -> Result<Option<String>> {
         if writes.len() > MAX_WRITES_PER_COMMIT {
             return Err(ClientError::Host("Too many writes. Max: 200".into()));
         }
@@ -264,6 +264,6 @@ impl Repo for MemoryRepo {
         }
         repo.records = next;
         repo.commit += 1;
-        Ok(())
+        Ok(Some(format!("commit-{}", repo.commit)))
     }
 }

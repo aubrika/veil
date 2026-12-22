@@ -121,6 +121,11 @@ A key record's predecessors are listed oldest first. Each one's signature covers
 the next verification key in the chain, which is the record's own key for the
 last predecessor.
 
+A key record is valid only if its own signature and **every** predecessor's
+signature verify, and no verification key appears in it twice. This holds
+whichever identity a reader has pinned: the root identity is the first key in
+the chain, and it is these signatures that prove it.
+
 ## Index
 
 ```
@@ -130,6 +135,12 @@ tag("veil/index/v1") ‖ u32(n) ‖ n × (str(collection) ‖ str(rkey) ‖ hash
 Entries are sorted by (collection, rkey) as byte strings. `index_hash` is
 SHA-384 of these bytes. The index covers every Veil record except the head, and
 `hash` is SHA-384 of the record's canonical bytes.
+
+The index must list, at `(key, "self")`, the key record whose verification key
+checked the head. An earlier key record is still validly signed, so without
+this a host could serve one beside the current head. The same goes for the
+keyring record: its Argon2id parameters are used only once the index is found
+to list it.
 
 ## Canonical record bytes
 
@@ -152,6 +163,18 @@ The keyring key is Argon2id v1.3 of the passphrase, with the record's salt and
 parameters and a 32-byte output. The plaintext is the CBOR encoding of the
 `Keyring` structure in `crates/veil-core/src/keyring.rs`, with maps in field
 order, sealed at `(keyring, "self")` with the owner's root identity as author.
+
+A client refuses parameters above 1 GiB of memory (`memKib` 1,048,576), 16
+iterations or 16 lanes.
+
+An audience's `imported` field is true for a key someone else controls. It is
+left out of the CBOR when false.
+
+**Recovery key.** In place of a passphrase, a holder can use 32 random bytes
+`s`. Their written form is `"veil-recovery:" ‖ base32(s ‖ c)` in groups of four
+characters joined by `-`, where `c` is the first 4 bytes of
+`SHA-384("veil/recovery/v1" ‖ s)`. Case, spaces and the dashes are ignored when
+it is read. The Argon2id input is `s` itself, not the written form.
 
 ## Links
 

@@ -87,6 +87,15 @@ pub struct Audience {
     pub key: B32,
     /// Readers admitted, by reader id.
     pub members: Vec<B48>,
+    /// True if someone else controls this key, such as an app's members key.
+    /// The holder seals under it and never replaces it. Left out of the CBOR
+    /// when false, so keyrings written before this field existed still read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub imported: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A reader the holder has granted to.
@@ -242,6 +251,15 @@ impl Keyring {
     }
 }
 
+/// The most memory, in KiB, that Argon2id parameters read from a record may
+/// ask for: 1 GiB. The parameters sit in the clear on a host, so without a
+/// limit the host could make a client allocate until it fails.
+pub const MAX_KDF_MEM_KIB: u32 = 1 << 20;
+/// The most passes Argon2id parameters read from a record may ask for.
+pub const MAX_KDF_ITERATIONS: u32 = 16;
+/// The most lanes Argon2id parameters read from a record may ask for.
+pub const MAX_KDF_PARALLELISM: u32 = 16;
+
 /// Argon2id parameters, stored in the clear in the keyring record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KdfParams {
@@ -261,9 +279,16 @@ impl KdfParams {
         KdfParams { mem_kib: 64, iterations: 1, parallelism: 1, salt: rng.array() }
     }
 
-    /// Derives the keyring key from the recovery passphrase.
+    /// Derives the keyring key from the recovery passphrase. Refuses
+    /// parameters above the `MAX_KDF_*` limits.
     pub fn derive(&self, passphrase: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
         use argon2::{Algorithm, Argon2, Params, Version};
+        if self.mem_kib > MAX_KDF_MEM_KIB
+            || self.iterations > MAX_KDF_ITERATIONS
+            || self.parallelism > MAX_KDF_PARALLELISM
+        {
+            return Err(Error::Keyring("Argon2id parameters above the limit this client accepts".into()));
+        }
         let params = Params::new(self.mem_kib, self.iterations, self.parallelism, Some(32))
             .map_err(|e| Error::Keyring(e.to_string()))?;
         let mut out = Zeroizing::new([0u8; 32]);
@@ -271,6 +296,86 @@ impl KdfParams {
             .hash_password_into(passphrase, &self.salt, &mut out[..])
             .map_err(|e| Error::Keyring(e.to_string()))?;
         Ok(out)
+    }
+}
+
+/// A generated recovery secret: 256 random bits, used in place of a passphrase
+/// the holder chooses.
+///
+/// A keyring kept in the Veil is public ciphertext. Anyone can copy it and
+/// guess its passphrase offline for as long as they like, so the keyring is
+/// only as strong as that passphrase. A generated secret cannot be guessed.
+///
+/// Written as `veil-recovery:` and 58 base32 characters in groups of four. The
+/// last four bytes encoded are a checksum, so a mistyped secret is rejected
+/// instead of opening nothing.
+#[derive(Clone)]
+pub struct RecoveryKey(Zeroizing<[u8; 32]>);
+
+pub const RECOVERY_PREFIX: &str = "veil-recovery:";
+const RECOVERY_CHECKSUM_LABEL: &str = "veil/recovery/v1";
+const RECOVERY_CHECKSUM_LEN: usize = 4;
+
+impl RecoveryKey {
+    pub fn generate(rng: &mut impl Rng) -> Self {
+        RecoveryKey(Zeroizing::new(rng.array()))
+    }
+
+    /// The bytes to pass wherever a passphrase is asked for.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    fn checksum(secret: &[u8; 32]) -> [u8; RECOVERY_CHECKSUM_LEN] {
+        let hash = crate::kdf::sha384(&[RECOVERY_CHECKSUM_LABEL.as_bytes(), secret]);
+        let mut c = [0u8; RECOVERY_CHECKSUM_LEN];
+        c.copy_from_slice(&hash[..RECOVERY_CHECKSUM_LEN]);
+        c
+    }
+
+    /// Parses the written form. Case, spaces and the dashes between groups
+    /// do not matter.
+    pub fn parse(s: &str) -> Result<Self> {
+        let body = s.trim().strip_prefix(RECOVERY_PREFIX).ok_or(Error::Malformed("recovery key prefix"))?;
+        // Built in one buffer of the final size and changed in place, so
+        // that no copy of the secret is left behind in freed memory.
+        let mut compact = Zeroizing::new(String::with_capacity(body.len()));
+        compact.extend(body.chars().filter(|c| !c.is_whitespace() && *c != '-'));
+        compact.make_ascii_uppercase();
+        let raw = Zeroizing::new(
+            data_encoding::BASE32_NOPAD
+                .decode(compact.as_bytes())
+                .map_err(|_| Error::Malformed("recovery key base32"))?,
+        );
+        if raw.len() != 32 + RECOVERY_CHECKSUM_LEN {
+            return Err(Error::Malformed("recovery key length"));
+        }
+        let mut secret = Zeroizing::new([0u8; 32]);
+        secret.copy_from_slice(&raw[..32]);
+        if raw[32..] != Self::checksum(&secret) {
+            return Err(Error::Malformed("recovery key checksum"));
+        }
+        Ok(RecoveryKey(secret))
+    }
+}
+
+impl std::fmt::Display for RecoveryKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // As in `parse`: one buffer of the final size, changed in place.
+        let mut raw = Zeroizing::new(Vec::with_capacity(32 + RECOVERY_CHECKSUM_LEN));
+        raw.extend_from_slice(&*self.0);
+        raw.extend_from_slice(&Self::checksum(&self.0));
+        let mut text = Zeroizing::new(data_encoding::BASE32_NOPAD.encode(&raw));
+        text.make_ascii_lowercase();
+        write!(f, "{RECOVERY_PREFIX}")?;
+        for (i, group) in text.as_bytes().chunks(4).enumerate() {
+            if i > 0 {
+                write!(f, "-")?;
+            }
+            // unwrap(): base32 text is ASCII, so every chunk is valid UTF-8.
+            write!(f, "{}", std::str::from_utf8(group).unwrap())?;
+        }
+        Ok(())
     }
 }
 

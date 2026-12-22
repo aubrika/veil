@@ -15,6 +15,18 @@ pub enum ClientError {
     Conflict,
     #[error("the host served a key record that does not belong to the pinned identity")]
     WrongVeil,
+    /// The keyring given to `Owner::load` was saved before the Veil's current
+    /// head, and no newer keyring could be read. Its member lists and
+    /// audience keys may be out of date.
+    #[error(
+        "the keyring is older than the Veil (it wrote head {keyring}, the Veil is at {head}); \
+         load the newer keyring, or use `Owner::load_stale` and `finish_restore`"
+    )]
+    StaleKeyring { keyring: u64, head: u64 },
+    /// The Veil was restored or loaded from a keyring that may be old, and
+    /// `finish_restore` has not run yet.
+    #[error("confirm the audiences and call `finish_restore` before writing to this Veil")]
+    RestorePending,
     /// The caller asked for something this Veil's state does not allow, or
     /// stored data does not have the expected shape.
     #[error("{0}")]

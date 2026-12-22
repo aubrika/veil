@@ -67,7 +67,10 @@ impl Delivery {
         rng: &mut impl Rng,
     ) -> Result<(String, DeliveryRecord)> {
         if self.keys.len() > DELIVERY_SLOTS {
-            return Err(Error::TooLarge(self.keys.len()));
+            return Err(Error::Invalid(format!(
+                "{} keys do not fit the {DELIVERY_SLOTS} slots of a delivery",
+                self.keys.len()
+            )));
         }
         let mut pt = zeroize::Zeroizing::new(vec![0u8; DELIVERY_PLAINTEXT_LEN]);
         pt[0] = DELIVERY_VERSION;

@@ -51,7 +51,11 @@ pub trait Repo: Host {
     fn latest_commit(&self) -> Result<Option<String>>;
     /// Applies every write or none. Fails with `Conflict` if `swap_commit` is
     /// given and is no longer the current commit.
-    fn apply_writes(&self, writes: &[Write], swap_commit: Option<&str>) -> Result<()>;
+    ///
+    /// Returns the CID of the commit these writes produced, if the host
+    /// reports it. The owner prefers it to asking for the latest commit
+    /// afterwards, which could be another device's.
+    fn apply_writes(&self, writes: &[Write], swap_commit: Option<&str>) -> Result<Option<String>>;
 }
 
 // Limits of the reference PDS's `com.atproto.repo.applyWrites`.

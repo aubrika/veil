@@ -216,7 +216,7 @@ impl Repo for XrpcRepo {
         Ok(Some(cid.to_string()))
     }
 
-    fn apply_writes(&self, writes: &[Write], swap_commit: Option<&str>) -> Result<()> {
+    fn apply_writes(&self, writes: &[Write], swap_commit: Option<&str>) -> Result<Option<String>> {
         let writes: Vec<Value> = writes
             .iter()
             .map(|w| match w {
@@ -237,7 +237,8 @@ impl Repo for XrpcRepo {
         }
         let (status, body) = self.host.post_json("com.atproto.repo.applyWrites", &request, Some(&self.token))?;
         match status {
-            200 => Ok(()),
+            // `applyWrites` answers with the commit it made.
+            200 => Ok(body["commit"]["cid"].as_str().map(String::from)),
             400 if body["error"] == "InvalidSwap" => Err(ClientError::Conflict),
             _ => Err(ClientError::Host(format!("applyWrites {status}: {body}"))),
         }

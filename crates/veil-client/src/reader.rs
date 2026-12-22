@@ -9,13 +9,13 @@
 //! 5. Build the candidate locks and open every sealed record one matches.
 
 use crate::host::Host;
-use crate::owner::{ReaderKey, ack_rkey};
+use crate::owner::{ReaderKey, ack_rkey, require_listed};
 use crate::{ClientError, Result};
 use std::collections::BTreeSet;
 use veil_core::delivery::Delivery;
 use veil_core::head::Index;
 use veil_core::keyring::{Bytes, DeliveredKey, Keyring, PairKeyEntry, Succession};
-use veil_core::keys::DecryptionKey;
+use veil_core::keys::{DecryptionKey, EncryptionKey};
 use veil_core::link::{LinkRecord, PrivateAck};
 use veil_core::lock::candidate_locks;
 use veil_core::nsid;
@@ -113,9 +113,21 @@ pub struct Opened {
     /// could not open.
     pub sealed_total: usize,
     pub index: Index,
+    /// The owner's current encryption key, from the key record.
+    encryption_key: EncryptionKey,
 }
 
 impl Opened {
+    /// This Veil as a reader to grant to.
+    ///
+    /// Prefer this to [`fetch_reader_key`] whenever the granter keeps a
+    /// keyring: `open_veil` has already checked the key record against what
+    /// the keyring pinned on earlier visits, so a host cannot hand over an
+    /// encryption key the reader has since replaced.
+    pub fn reader_key(&self) -> ReaderKey {
+        ReaderKey { id: self.root, encryption_key: self.encryption_key.clone(), bare: false }
+    }
+
     /// Fetches and opens blob `i` of an opened record.
     pub fn blob(&self, host: &impl Host, rec: &OpenedRecord, i: usize) -> Result<Zeroizing<Vec<u8>>> {
         let r = rec.blobs.get(i).ok_or_else(|| ClientError::NotFound("blob".into()))?;
@@ -155,12 +167,29 @@ fn fetch_record(host: &impl Host, did: &str, collection: &str, rkey: &str) -> Re
 }
 
 /// Fetches and checks a Veil's key record, for an owner about to grant to it.
+///
+/// The key record must lead from the address's identity, and the Veil's
+/// signed head must list it. Without the second check a host could serve an
+/// earlier key record, which is still validly signed, beside the current
+/// head, and the grant would be sealed to an encryption key the reader has
+/// replaced.
+///
+/// This keeps no memory of earlier visits, so it cannot notice a host that
+/// serves a whole earlier copy of the Veil. A granter with a keyring should
+/// call [`open_veil`] and use [`Opened::reader_key`].
 pub fn fetch_reader_key(host: &impl Host, address: &Address) -> Result<ReaderKey> {
     let did = address.locator.as_deref().ok_or_else(|| ClientError::Invalid("address has no locator".into()))?;
     let Some(Record::Key(kr)) = fetch_record(host, did, &nsid::key(), nsid::SELF)? else {
         return Err(ClientError::NotFound("key record".into()));
     };
     let v = kr.verify_against(&address.identity).map_err(|_| ClientError::WrongVeil)?;
+    let Some(Record::Head(head)) = fetch_record(host, did, &nsid::head(), nsid::SELF)? else {
+        return Err(ClientError::NotFound("head".into()));
+    };
+    head.verify(&v.verification_key, 0)?;
+    let blob = head.index_blob.as_ref().ok_or_else(|| ClientError::Invalid("head has no index".into()))?;
+    let index = head.check_index(&host.get_blob(did, &blob.cid)?)?;
+    require_listed(&index, &Record::Key(kr), nsid::SELF)?;
     Ok(ReaderKey { id: v.root, encryption_key: v.encryption_key, bare: false })
 }
 
@@ -320,12 +349,17 @@ pub fn open_veil(
         uncovered: vec![],
         sealed_total: 0,
         index: Index::default(),
+        encryption_key: checked.encryption_key.clone(),
     };
     if unchanged && opts.stop_if_unchanged {
         return Ok(opened);
     }
     let blob = head.index_blob.as_ref().ok_or_else(|| ClientError::Invalid("head has no index".into()))?;
     let index = head.check_index(&host.get_blob(&did, &blob.cid)?)?;
+    // The head must list the key record it was checked with. An earlier key
+    // record is still validly signed, and a reader who has not seen a later
+    // one cannot otherwise tell it has been replaced.
+    require_listed(&index, &Record::Key(kr.clone()), nsid::SELF)?;
 
     // Steps 3 and 4: find our pair keys and open our deliveries. This goes
     // around at most twice: the second time after a granted pair key from an
