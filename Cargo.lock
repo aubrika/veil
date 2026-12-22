@@ -1784,6 +1784,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "veil-conformance"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde_json",
+ "veil-core",
+]
+
+[[package]]
 name = "veil-core"
 version = "0.1.0"
 dependencies = [

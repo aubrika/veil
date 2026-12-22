@@ -1,0 +1,83 @@
+{
+  "lexicon": 1,
+  "id": "dev.example.key",
+  "description": "A Veil's key record: suite, ML-DSA-87 verification key, ML-KEM-1024 encryption key, sequence number and self-signature. Readable by everyone. The Veil's identity is SHA-384(suite || verificationKey).",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "literal:self",
+      "description": "A Veil's key record: suite, ML-DSA-87 verification key, ML-KEM-1024 encryption key, sequence number and self-signature. Readable by everyone. The Veil's identity is SHA-384(suite || verificationKey).",
+      "record": {
+        "type": "object",
+        "required": [
+          "suite",
+          "verificationKey",
+          "encryptionKey",
+          "seq",
+          "predecessors",
+          "signature"
+        ],
+        "properties": {
+          "suite": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255,
+            "description": "Suite identifier. 1 = CNSA 2.0 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384)."
+          },
+          "verificationKey": {
+            "type": "bytes",
+            "description": "ML-DSA-87 verification key.",
+            "minLength": 2592,
+            "maxLength": 2592
+          },
+          "encryptionKey": {
+            "type": "bytes",
+            "description": "ML-KEM-1024 encapsulation key.",
+            "minLength": 1568,
+            "maxLength": 1568
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Rises when the encryption key is replaced."
+          },
+          "predecessors": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#predecessor"
+            },
+            "description": "Succession chain, oldest first."
+          },
+          "signature": {
+            "type": "bytes",
+            "description": "ML-DSA-87 signature (context 'veil/key/v1') over the canonical encoding of every other field.",
+            "minLength": 4627,
+            "maxLength": 4627
+          }
+        }
+      }
+    },
+    "predecessor": {
+      "type": "object",
+      "required": [
+        "verificationKey",
+        "signature"
+      ],
+      "properties": {
+        "verificationKey": {
+          "type": "bytes",
+          "description": "A previous verification key.",
+          "minLength": 2592,
+          "maxLength": 2592
+        },
+        "signature": {
+          "type": "bytes",
+          "description": "Its signature (context 'veil/succession/v1') over the next verification key in the chain.",
+          "minLength": 4627,
+          "maxLength": 4627
+        }
+      }
+    }
+  }
+}

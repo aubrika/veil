@@ -1,0 +1,68 @@
+{
+  "lexicon": 1,
+  "id": "dev.example.head",
+  "description": "The signed head: proves authorship, completeness and freshness of every other Veil record.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "literal:self",
+      "description": "The signed head: proves authorship, completeness and freshness of every other Veil record.",
+      "record": {
+        "type": "object",
+        "required": [
+          "suite",
+          "identity",
+          "counter",
+          "locator",
+          "indexHash",
+          "index",
+          "signature"
+        ],
+        "properties": {
+          "suite": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255,
+            "description": "Suite identifier. 1 = CNSA 2.0 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384)."
+          },
+          "identity": {
+            "type": "bytes",
+            "description": "Identity of the signing key.",
+            "minLength": 48,
+            "maxLength": 48
+          },
+          "counter": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Only rises."
+          },
+          "locator": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the home repository."
+          },
+          "indexHash": {
+            "type": "bytes",
+            "description": "SHA-384 of the index blob.",
+            "minLength": 48,
+            "maxLength": 48
+          },
+          "index": {
+            "type": "blob",
+            "accept": [
+              "application/octet-stream"
+            ],
+            "maxSize": 5000000,
+            "description": "The index: collection, record key and SHA-384 of every Veil record except the head."
+          },
+          "signature": {
+            "type": "bytes",
+            "description": "ML-DSA-87 signature (context 'veil/head/v1').",
+            "minLength": 4627,
+            "maxLength": 4627
+          }
+        }
+      }
+    }
+  }
+}

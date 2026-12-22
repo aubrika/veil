@@ -1,0 +1,34 @@
+{
+  "lexicon": 1,
+  "id": "dev.example.link",
+  "description": "A link between an atproto account and a Veil. Exactly one property is set. In the other account's repository (record key 'self'): 'veil' (public pointer) or 'pointer' (private pointer). In the Veil: 'account' (public acknowledgement, covered by the head).",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "description": "A link between an atproto account and a Veil. Exactly one property is set. In the other account's repository (record key 'self'): 'veil' (public pointer) or 'pointer' (private pointer). In the Veil: 'account' (public acknowledgement, covered by the head).",
+      "record": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "veil": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "A Veil address."
+          },
+          "pointer": {
+            "type": "bytes",
+            "description": "SHA-384('veil/link-pointer/v1' || root identity || random value).",
+            "minLength": 48,
+            "maxLength": 48
+          },
+          "account": {
+            "type": "string",
+            "format": "did",
+            "description": "The acknowledged account."
+          }
+        }
+      }
+    }
+  }
+}

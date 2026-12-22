@@ -1,0 +1,14 @@
+{
+  "name": "veil-conformance-js",
+  "private": true,
+  "type": "module",
+  "description": "An independent check of the Veil suite 1 test vectors, written against the encoding description using noble and panva/hpke.",
+  "scripts": { "check": "node check.mjs ../vectors/suite1.json" },
+  "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/hashes": "2.5.1",
+    "@noble/post-quantum": "0.8.0",
+    "@panva/hpke-noble": "1.1.9",
+    "hpke": "1.1.10"
+  }
+}

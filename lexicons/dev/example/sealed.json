@@ -1,0 +1,86 @@
+{
+  "lexicon": 1,
+  "id": "dev.example.sealed",
+  "description": "App content under a lock of one to three audience keys. The plaintext is whatever lexicon the app defines. Record key: 16 random bytes in lowercase base32.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "description": "App content under a lock of one to three audience keys. The plaintext is whatever lexicon the app defines. Record key: 16 random bytes in lowercase base32.",
+      "record": {
+        "type": "object",
+        "required": [
+          "suite",
+          "salt",
+          "commitment",
+          "ciphertext",
+          "blobs"
+        ],
+        "properties": {
+          "suite": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255,
+            "description": "Suite identifier. 1 = CNSA 2.0 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384)."
+          },
+          "salt": {
+            "type": "bytes",
+            "description": "Fresh 32-byte random salt for this ciphertext.",
+            "minLength": 32,
+            "maxLength": 32
+          },
+          "commitment": {
+            "type": "bytes",
+            "description": "HKDF-derived commitment to the protecting key. Compared before decrypting.",
+            "minLength": 32,
+            "maxLength": 32
+          },
+          "ciphertext": {
+            "type": "bytes",
+            "description": "AES-256-GCM ciphertext and tag: exactly 1, 4, 16 or 64 KiB.",
+            "minLength": 1024,
+            "maxLength": 65536
+          },
+          "blobs": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#sealedBlob"
+            },
+            "description": "Listed in the clear so the host keeps the blobs."
+          }
+        }
+      }
+    },
+    "sealedBlob": {
+      "type": "object",
+      "required": [
+        "blob",
+        "salt",
+        "commitment"
+      ],
+      "properties": {
+        "blob": {
+          "type": "blob",
+          "accept": [
+            "application/octet-stream"
+          ],
+          "maxSize": 5000000,
+          "description": "Ciphertext padded to 64 KiB, 256 KiB, 1 MiB or 4 MiB."
+        },
+        "salt": {
+          "type": "bytes",
+          "description": "Fresh 32-byte random salt for this ciphertext.",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "commitment": {
+          "type": "bytes",
+          "description": "HKDF-derived commitment to the protecting key. Compared before decrypting.",
+          "minLength": 32,
+          "maxLength": 32
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "lexicon": 1,
+  "id": "dev.example.delivery",
+  "description": "The audience keys one reader may hold, sealed under a key derived from their pair key. Record key derived from the pair key.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "description": "The audience keys one reader may hold, sealed under a key derived from their pair key. Record key derived from the pair key.",
+      "record": {
+        "type": "object",
+        "required": [
+          "suite",
+          "salt",
+          "commitment",
+          "ciphertext"
+        ],
+        "properties": {
+          "suite": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255,
+            "description": "Suite identifier. 1 = CNSA 2.0 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384)."
+          },
+          "salt": {
+            "type": "bytes",
+            "description": "Fresh 32-byte random salt for this ciphertext.",
+            "minLength": 32,
+            "maxLength": 32
+          },
+          "commitment": {
+            "type": "bytes",
+            "description": "HKDF-derived commitment to the protecting key. Compared before decrypting.",
+            "minLength": 32,
+            "maxLength": 32
+          },
+          "ciphertext": {
+            "type": "bytes",
+            "description": "AES-256-GCM ciphertext and tag.",
+            "minLength": 1984,
+            "maxLength": 1984
+          }
+        }
+      }
+    }
+  }
+}
