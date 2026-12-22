@@ -760,6 +760,31 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         e.matched_root = Some(Bytes(other_root.0));
     }
 
+    /// Ends a match: this holder stops using the matched key, and records it
+    /// locked are deleted (they cannot be sealed again without it). The other
+    /// member keeps whatever they already decrypted.
+    pub fn end_match(&mut self, other_root: &Identity) -> Result<()> {
+        let Some(pk) = self.keyring.veils.iter().find(|e| matched_root(e) == Some(*other_root)).map(|e| e.outgoing_matched.unwrap().0) else {
+            return Ok(());
+        };
+        let rkey = Delivery::rkey(SUITE_1, &pk, &self.root());
+        self.stage_delete(&nsid::delivery(), &rkey);
+        let part = other_root.0.to_vec();
+        let r = *other_root;
+        self.reseal_where(
+            move |p| p.kind == lock_part::MATCHED && p.id == part,
+            move |o| {
+                for e in o.keyring.veils.iter_mut() {
+                    if matched_root(e) == Some(r) {
+                        e.outgoing_matched = None;
+                        e.pair_keys.retain(|p| !p.matched);
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
     // -------------------------------------------------------------- records
 
     fn resolve(&self, r: &KeyRef) -> Result<Zeroizing<Key>> {

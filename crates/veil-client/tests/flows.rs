@@ -177,6 +177,13 @@ fn matched_keys_and_requiring_a_match() {
     b.commit().unwrap();
     let oa = open(&host, &mut a, Target::Address(b.address())).unwrap();
     assert_eq!(contents(&oa), ["back to a"]);
+
+    // A ends the match: the matched-only record and B's matched delivery go.
+    a.end_match(&b.root()).unwrap();
+    a.commit().unwrap();
+    let ob = open(&host, &mut b, Target::Address(a.address())).unwrap();
+    assert!(ob.records.is_empty());
+    assert_eq!(ob.sealed_total, 2);
 }
 
 #[test]

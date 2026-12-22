@@ -1,7 +1,9 @@
 //! The keyring: every key a holder owns or has been given, organized by the
 //! identity whose Veil each key opens.
 //!
-//! Plaintext is deterministic CBOR (RFC 8949) of [`Keyring`], length-prefixed
+//! Plaintext is CBOR (RFC 8949) of [`Keyring`], maps in field order (the
+//! keyring is never hashed or signed, so no canonical form is needed),
+//! length-prefixed
 //! and zero-padded so the ciphertext is a multiple of 64 KiB. It is sealed
 //! under the keyring key with a fresh salt on every write. The keyring key is
 //! derived from a recovery passphrase with Argon2id; that choice is the
