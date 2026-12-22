@@ -5,7 +5,7 @@
 //!
 //! Deterministic operations are checked by recomputing them. Randomized ones
 //! (HPKE encapsulation) are checked by opening the stored output. A second
-//! implementation runs the same checks; `conformance/js` is one.
+//! implementation runs the same checks; `conformance/ts` is one.
 
 use serde_json::{json, Value};
 use veil_core::address::Address;

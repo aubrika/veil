@@ -3,7 +3,7 @@
 This is the encoding a second implementation needs, in addition to the
 specification. It describes what the reference implementation does. None of it
 has been reviewed. `conformance/vectors/suite1.json` has worked examples, and
-`conformance/js/check.mjs` is a second implementation of everything here.
+`conformance/ts/check.ts` is a second implementation of everything here.
 
 ## Notation
 

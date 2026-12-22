@@ -6,7 +6,7 @@ needs Node 24 or later.
 ```sh
 cd integration/pds
 npm install
-node start.mjs          # prints {"pds":"http://localhost:PORT", ...}
+npm start               # prints {"pds":"http://localhost:PORT", ...}
 ```
 
 Then, from the repository root:

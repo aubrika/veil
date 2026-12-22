@@ -5,7 +5,10 @@ import { TestNetworkNoAppView } from '@atproto/dev-env';
 
 const network = await TestNetworkNoAppView.create({});
 console.log(JSON.stringify({ pds: network.pds.url, plc: network.plc.url }));
-const stop = async () => { await network.close(); process.exit(0); };
-process.on('SIGTERM', stop);
-process.on('SIGINT', stop);
+const stop = async (): Promise<void> => {
+  await network.close();
+  process.exit(0);
+};
+process.on('SIGTERM', () => void stop());
+process.on('SIGINT', () => void stop());
 setInterval(() => {}, 1 << 30);

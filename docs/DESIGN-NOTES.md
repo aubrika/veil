@@ -26,10 +26,10 @@ Section numbers in parentheses refer to the specification.
   seed `(d, z)`.
 - **Rust library.** `hpke-rs` 0.8.3 with feature `draft-ietf-hpke-pq`, on the
   libcrux backend (formally verified ML-KEM).
-- **JavaScript library.** `hpke` 1.1.10 (panva) with `@panva/hpke-noble`. Node
+- **TypeScript library.** `hpke` 1.1.10 (panva) with `@panva/hpke-noble`. Node
   22's WebCrypto has no ML-KEM, and Node 24's does.
 - **Interoperability.** Confirmed: grant entries sealed in Rust open in
-  JavaScript (`conformance/js`). A grant entry is 1,568 + 48 = 1,616 bytes, as
+  TypeScript (`conformance/ts`). A grant entry is 1,568 + 48 = 1,616 bytes, as
   the specification says.
 
 ### Atomic repository writes ("Writing", The signed head)
