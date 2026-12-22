@@ -1009,15 +1009,13 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         self.all_or_nothing(|o| {
             let a = o.audience_mut(audience)?;
             a.members.retain(|m| m.0 != reader.0);
-            if !a.imported {
-                o.rekey_audiences(&[audience])?;
-            }
-            o.write_all_deliveries()
+            if a.imported { o.write_all_deliveries() } else { o.rekey_audiences(&[audience]) }
         })
     }
 
-    /// Replaces audience keys and re-seals what they lock. Fails for an
-    /// imported audience, whose key someone else controls.
+    /// Replaces audience keys, re-seals what they lock and delivers the new
+    /// keys to the members. Fails for an imported audience, whose key someone
+    /// else controls.
     pub fn rekey_audiences(&mut self, ids: &[AudienceId]) -> Result<()> {
         for id in ids {
             if self.audience(*id)?.imported {
@@ -1038,7 +1036,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                 },
                 false,
             )?;
-            Ok(())
+            o.write_all_deliveries()
         })
     }
 

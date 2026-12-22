@@ -309,6 +309,27 @@ fn a_granted_reader_keeps_their_other_audiences_when_a_match_ends() {
     assert_eq!(members(friends), vec![bid]);
 }
 
+/// Replacing an audience's keys delivers the new key to its members. Before,
+/// `rekey_audiences` sealed again under the new key and delivered nothing,
+/// so the members opened nothing afterwards.
+#[test]
+fn members_are_delivered_a_replaced_key() {
+    let host = MemoryHost::new();
+    let mut a = veil(&host, "did:plc:a");
+    let mut b = veil(&host, "did:plc:b");
+    let bid = grant(&host, &mut a, &b);
+    let circle = a.create_audience(kind::CIRCLE, "circle");
+    a.admit(&bid, circle).unwrap();
+    a.publish(&[KeyRef::Audience(circle)], b"for the circle", &[]).unwrap();
+    a.commit().unwrap();
+    let old = audience_key(&a, circle);
+
+    a.rekey_audiences(&[circle]).unwrap();
+    a.commit().unwrap();
+    assert_ne!(audience_key(&a, circle), old);
+    assert_eq!(contents(&open(&host, &mut b, Target::Address(a.address())).unwrap()), ["for the circle"]);
+}
+
 /// A key replacement that fails part way leaves nothing half done: the
 /// member lists, the keys and the staged writes are what they were. Before,
 /// a failed `remove` left the reader off the list with the key unchanged, and
