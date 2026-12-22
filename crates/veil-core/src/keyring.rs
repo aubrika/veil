@@ -3,18 +3,18 @@
 //!
 //! Plaintext is CBOR (RFC 8949) of [`Keyring`], maps in field order (the
 //! keyring is never hashed or signed, so no canonical form is needed),
-//! length-prefixed
-//! and zero-padded so the ciphertext is a multiple of 64 KiB. It is sealed
+//! length-prefixed and zero-padded so the ciphertext is a multiple of 64 KiB. It is sealed
 //! under the keyring key with a fresh salt on every write. The keyring key is
 //! derived from a recovery passphrase with Argon2id; that choice is the
 //! security reviewer's to confirm, so the parameters travel in the record.
 
-use crate::seal::{pad, unpad, Part, Position, SealedBox};
+use crate::seal::{pad, unpad, Part, Position, SealedBox, LENGTH_PREFIX_LEN};
 use crate::suite::*;
 use crate::{Error, Identity, Result, Rng};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
+/// The keyring's ciphertext length is a multiple of this.
 pub const KEYRING_STEP: usize = 1 << 16;
 pub const KEYRING_VERSION: u32 = 1;
 
@@ -32,7 +32,10 @@ impl<const N: usize> Serialize for Bytes<N> {
 impl<'de, const N: usize> Deserialize<'de> for Bytes<N> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         let b = serde_bytes::ByteBuf::deserialize(d)?;
-        let a: [u8; N] = b.as_slice().try_into().map_err(|_| serde::de::Error::invalid_length(b.len(), &"fixed-length bytes"))?;
+        let a: [u8; N] = b
+            .as_slice()
+            .try_into()
+            .map_err(|_| serde::de::Error::invalid_length(b.len(), &"fixed-length bytes"))?;
         Ok(Bytes(a))
     }
 }
@@ -47,12 +50,16 @@ pub struct Keyring {
     /// Rises on every write. A device never replaces its local keyring with a
     /// stored copy whose counter is lower.
     pub counter: u64,
+    /// The holder's own Veil keys, if the holder has a Veil.
     pub own: Option<OwnKeys>,
+    /// The holder's audiences.
     pub audiences: Vec<Audience>,
+    /// Readers the holder has granted to.
     pub readers: Vec<ReaderState>,
     /// For each of the holder's own sealed records, the keys its lock was built
     /// from, so the record can be re-sealed when one of them is replaced.
     pub catalog: Vec<CatalogEntry>,
+    /// Other Veils the holder reads.
     pub veils: Vec<VeilEntry>,
     pub groups: Vec<GroupKey>,
 }
@@ -96,6 +103,7 @@ pub struct ReaderState {
     pub grant_slot: Option<u32>,
 }
 
+/// Kinds of [`LockPart`].
 pub mod lock_part {
     /// An audience key, by audience id (16 bytes).
     pub const AUDIENCE: u8 = 1;
@@ -107,6 +115,8 @@ pub mod lock_part {
     pub const GROUP: u8 = 4;
 }
 
+/// One key a lock was built from, named by kind and id rather than by value,
+/// so the record can be re-sealed after that key is replaced.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct LockPart {
     pub kind: u8,
@@ -114,6 +124,7 @@ pub struct LockPart {
     pub id: Vec<u8>,
 }
 
+/// How one of the holder's sealed records is locked.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct CatalogEntry {
     pub rkey: String,
@@ -211,6 +222,7 @@ impl Keyring {
         self.veils.iter().find(|v| v.identity.0 == id.0)
     }
 
+    /// Returns the entry for `id`, adding an empty one if there is none.
     pub fn veil_mut(&mut self, id: &Identity) -> &mut VeilEntry {
         if let Some(i) = self.veils.iter().position(|v| v.identity.0 == id.0) {
             return &mut self.veils[i];
@@ -227,6 +239,7 @@ impl Keyring {
             audience_keys: vec![],
             successions: vec![],
         });
+        // unwrap(): an entry was pushed on the line above.
         self.veils.last_mut().unwrap()
     }
 }
@@ -250,6 +263,7 @@ impl KdfParams {
         KdfParams { mem_kib: 64, iterations: 1, parallelism: 1, salt: rng.array() }
     }
 
+    /// Derives the keyring key from the recovery passphrase.
     pub fn derive(&self, passphrase: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
         use argon2::{Algorithm, Argon2, Params, Version};
         let params = Params::new(self.mem_kib, self.iterations, self.parallelism, Some(32))
@@ -270,18 +284,15 @@ pub struct KeyringRecord {
     pub sealed: SealedBox,
 }
 
-fn position(owner: &Identity) -> (String, &'static str) {
-    let _ = owner;
-    (crate::nsid::keyring(), crate::nsid::SELF)
-}
-
 impl KeyringRecord {
+    /// Seals `keyring` under `key`, which `kdf` derives from the passphrase.
+    /// The record sits at `<ns>.keyring/self` in `owner`'s Veil.
     pub fn seal(keyring: &Keyring, key: &[u8; 32], kdf: KdfParams, owner: &Identity, rng: &mut impl Rng) -> Result<Self> {
         let cbor = keyring.to_cbor();
-        let steps = (cbor.len() + 4 + TAG_LEN).div_ceil(KEYRING_STEP);
+        let steps = (cbor.len() + LENGTH_PREFIX_LEN + TAG_LEN).div_ceil(KEYRING_STEP);
         let pt = pad(&cbor, steps * KEYRING_STEP - TAG_LEN)?;
-        let (coll, rkey) = position(owner);
-        let pos = Position { suite: SUITE_1, author: owner, collection: &coll, rkey, part: Part::Record };
+        let collection = crate::nsid::keyring();
+        let pos = Position { suite: SUITE_1, author: owner, collection: &collection, rkey: crate::nsid::SELF, part: Part::Record };
         Ok(KeyringRecord { suite: SUITE_1, kdf, sealed: SealedBox::seal(SUITE_1, key, &pos.aad(), &pt, rng) })
     }
 
@@ -290,8 +301,8 @@ impl KeyringRecord {
         if self.sealed.ciphertext.is_empty() || !self.sealed.ciphertext.len().is_multiple_of(KEYRING_STEP) {
             return Err(Error::Malformed("keyring size"));
         }
-        let (coll, rkey) = position(owner);
-        let pos = Position { suite: self.suite, author: owner, collection: &coll, rkey, part: Part::Record };
+        let collection = crate::nsid::keyring();
+        let pos = Position { suite: self.suite, author: owner, collection: &collection, rkey: crate::nsid::SELF, part: Part::Record };
         let pt = self.sealed.open(self.suite, key, &pos.aad())?;
         Keyring::from_cbor(&unpad(&pt)?)
     }

@@ -24,6 +24,7 @@ fn address_round_trip_and_checksum() {
     assert!(s.starts_with("veil:"));
     assert_eq!(Address::parse(&s).unwrap(), a);
     let bare = Address::new(sk.identity(), None).to_string();
+    // "veil:" plus 52 bytes (identity and checksum) in unpadded base32.
     assert_eq!(bare.len(), 5 + 84);
     // flip one character: checksum fails
     let mut b = bare.clone().into_bytes();
@@ -66,6 +67,7 @@ fn locks() {
     assert!(lock(SUITE_1, &[&keys[0], &keys[1], &keys[2], &keys[3]]).is_err());
     assert!(lock(SUITE_1, &[&keys[0], &keys[0]]).is_err());
     assert_eq!(candidate_locks(SUITE_1, &keys).len(), 5488);
+    // 3 single keys, 3 pairs and 1 triple.
     let small = candidate_locks(SUITE_1, &keys[..3]);
     assert_eq!(small.len(), 7);
 }
@@ -173,8 +175,6 @@ fn key_records_and_succession() {
     // a forged chain link fails
     let mut forged = rec_c.clone();
     forged.predecessors[0].signature[10] ^= 1;
-    let sig = forged.signature.clone();
-    let _ = sig;
     assert!(forged.verify_against(&sk.identity()).is_err());
 }
 

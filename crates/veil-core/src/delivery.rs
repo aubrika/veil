@@ -12,8 +12,14 @@ use crate::seal::{Part, Position, SealedBox};
 use crate::{Error, Identity, Result, Rng};
 
 pub const DELIVERY_SLOTS: usize = 32;
+/// One slot: a kind byte, then a 32-byte key.
 pub const SLOT_LEN: usize = 33;
 pub const DELIVERY_VERSION: u8 = 1;
+
+/// Offset of slot `s` in the plaintext, which starts with the version byte.
+fn slot_offset(s: usize) -> usize {
+    1 + s * SLOT_LEN
+}
 /// salt (32) + commitment (32) + ciphertext (1,968 + 16) = 2,048.
 pub const DELIVERY_PLAINTEXT_LEN: usize = 1968;
 
@@ -25,11 +31,15 @@ pub mod kind {
     pub const GROUP: u8 = 3;
 }
 
+/// The audience keys one owner delivers to one reader.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Delivery {
+    /// (kind, key) pairs. The kind is one of the [`kind`] constants other than
+    /// `UNUSED`.
     pub keys: Vec<(u8, [u8; 32])>,
 }
 
+/// A `<ns>.delivery` record: a [`Delivery`], sealed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryRecord {
     pub suite: u8,
@@ -41,6 +51,8 @@ impl Delivery {
         delivery_rkey(suite, pair_key, owner)
     }
 
+    /// Seals this delivery for the reader who holds `pair_key`. Returns the
+    /// record key to write it at, and the record.
     pub fn seal(&self, suite: u8, pair_key: &[u8; 32], owner: &Identity, rng: &mut impl Rng) -> Result<(String, DeliveryRecord)> {
         if self.keys.len() > DELIVERY_SLOTS {
             return Err(Error::TooLarge(self.keys.len()));
@@ -48,15 +60,16 @@ impl Delivery {
         let mut pt = zeroize::Zeroizing::new(vec![0u8; DELIVERY_PLAINTEXT_LEN]);
         pt[0] = DELIVERY_VERSION;
         for s in 0..DELIVERY_SLOTS {
-            let off = 1 + s * SLOT_LEN;
+            let off = slot_offset(s);
             match self.keys.get(s) {
-                Some((k, key)) => {
-                    if *k == kind::UNUSED {
+                Some((key_kind, key)) => {
+                    if *key_kind == kind::UNUSED {
                         return Err(Error::Invalid("kind 0 is reserved for unused slots".into()));
                     }
-                    pt[off] = *k;
+                    pt[off] = *key_kind;
                     pt[off + 1..off + SLOT_LEN].copy_from_slice(key);
                 }
+                // An unused slot keeps kind 0 and gets random key bytes.
                 None => rng.fill(&mut pt[off + 1..off + SLOT_LEN]),
             }
         }
@@ -65,9 +78,10 @@ impl Delivery {
         let pos = Position { suite, author: owner, collection: &coll, rkey: &rkey, part: Part::Record };
         let key = delivery_key(suite, pair_key, owner);
         let sealed = SealedBox::seal(suite, &key, &pos.aad(), &pt, rng);
-        Ok((rkey.clone(), DeliveryRecord { suite, sealed }))
+        Ok((rkey, DeliveryRecord { suite, sealed }))
     }
 
+    /// Opens a delivery record found at `rkey`.
     pub fn open(rec: &DeliveryRecord, pair_key: &[u8; 32], owner: &Identity, rkey: &str) -> Result<Delivery> {
         crate::suite::check(rec.suite)?;
         let coll = crate::nsid::delivery();
@@ -78,9 +92,12 @@ impl Delivery {
         }
         let mut keys = Vec::new();
         for s in 0..DELIVERY_SLOTS {
-            let off = 1 + s * SLOT_LEN;
-            if pt[off] != kind::UNUSED {
-                keys.push((pt[off], pt[off + 1..off + SLOT_LEN].try_into().unwrap()));
+            let off = slot_offset(s);
+            let key_kind = pt[off];
+            if key_kind != kind::UNUSED {
+                // unwrap(): the range is SLOT_LEN - 1 = 32 bytes.
+                let key = pt[off + 1..off + SLOT_LEN].try_into().unwrap();
+                keys.push((key_kind, key));
             }
         }
         Ok(Delivery { keys })

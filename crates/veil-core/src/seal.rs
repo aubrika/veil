@@ -16,18 +16,29 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+/// AES-256-GCM nonce length.
+const NONCE_LEN: usize = 12;
+
+/// The length prefix [`pad`] writes before the content.
+pub const LENGTH_PREFIX_LEN: usize = size_of::<u32>();
+
+/// Everything derived from one protecting key and one salt.
 struct Derived {
-    key: Zeroizing<[u8; 32]>,
-    nonce: [u8; 12],
-    commitment: [u8; 32],
+    key: Zeroizing<[u8; KEY_LEN]>,
+    nonce: [u8; NONCE_LEN],
+    commitment: [u8; COMMITMENT_LEN],
 }
 
 fn derive(suite: u8, protecting_key: &[u8; KEY_LEN], salt: &[u8; SALT_LEN]) -> Derived {
-    let mut okm = Zeroizing::new([0u8; 76]);
+    // One HKDF output, split in this order: key, nonce, commitment.
+    let mut okm = Zeroizing::new([0u8; KEY_LEN + NONCE_LEN + COMMITMENT_LEN]);
     hkdf(Some(salt), protecting_key, &info(label::SEAL, suite, &[]), &mut okm[..]);
-    let mut key = Zeroizing::new([0u8; 32]);
-    key.copy_from_slice(&okm[..32]);
-    Derived { key, nonce: okm[32..44].try_into().unwrap(), commitment: okm[44..76].try_into().unwrap() }
+    let (key_bytes, rest) = okm.split_at(KEY_LEN);
+    let (nonce, commitment) = rest.split_at(NONCE_LEN);
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    key.copy_from_slice(key_bytes);
+    // unwrap(): `split_at` gave slices of exactly these lengths.
+    Derived { key, nonce: nonce.try_into().unwrap(), commitment: commitment.try_into().unwrap() }
 }
 
 /// The commitment a key would produce for a salt. Readers use it to pick the
@@ -45,6 +56,7 @@ pub struct SealedBox {
 }
 
 impl SealedBox {
+    /// Seals `plaintext` under `key` with a fresh random salt.
     pub fn seal(suite: u8, key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8], rng: &mut impl Rng) -> Self {
         let salt = rng.array();
         Self::seal_with_salt(suite, key, &salt, aad, plaintext)
@@ -54,6 +66,7 @@ impl SealedBox {
     /// fresh and random in real use.
     pub fn seal_with_salt(suite: u8, key: &[u8; KEY_LEN], salt: &[u8; SALT_LEN], aad: &[u8], plaintext: &[u8]) -> Self {
         let d = derive(suite, key, salt);
+        // unwrap(): the derived key is exactly 32 bytes, which AES-256 takes.
         let ciphertext = Aes256Gcm::new_from_slice(&d.key[..])
             .unwrap()
             .encrypt(&Nonce::from(d.nonce), Payload { msg: plaintext, aad })
@@ -72,6 +85,7 @@ impl SealedBox {
         if !bool::from(d.commitment.ct_eq(&self.commitment)) {
             return Err(Error::Decrypt);
         }
+        // unwrap(): as in `seal_with_salt`.
         Aes256Gcm::new_from_slice(&d.key[..])
             .unwrap()
             .decrypt(&Nonce::from(d.nonce), Payload { msg: &self.ciphertext, aad })
@@ -81,21 +95,25 @@ impl SealedBox {
 
     /// salt || commitment || ciphertext, for boxes nested inside plaintext.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut v = Vec::with_capacity(64 + self.ciphertext.len());
+        let mut v = Vec::with_capacity(SALT_LEN + COMMITMENT_LEN + self.ciphertext.len());
         v.extend_from_slice(&self.salt);
         v.extend_from_slice(&self.commitment);
         v.extend_from_slice(&self.ciphertext);
         v
     }
 
+    /// Reads the [`to_bytes`](Self::to_bytes) form.
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
         if b.len() < SALT_LEN + COMMITMENT_LEN + TAG_LEN {
             return Err(Error::Malformed("sealed box"));
         }
+        let (salt, rest) = b.split_at(SALT_LEN);
+        let (commitment, ciphertext) = rest.split_at(COMMITMENT_LEN);
+        // unwrap(): `split_at` gave slices of exactly these lengths.
         Ok(SealedBox {
-            salt: b[..32].try_into().unwrap(),
-            commitment: b[32..64].try_into().unwrap(),
-            ciphertext: b[64..].to_vec(),
+            salt: salt.try_into().unwrap(),
+            commitment: commitment.try_into().unwrap(),
+            ciphertext: ciphertext.to_vec(),
         })
     }
 }
@@ -108,18 +126,22 @@ pub struct Position<'a> {
     pub author: &'a Identity,
     pub collection: &'a str,
     pub rkey: &'a str,
-    /// Empty for a record's own ciphertext; names a blob or nested slot otherwise.
+    /// Which ciphertext of the record this is.
     pub part: Part,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Part {
+    /// The record's own ciphertext.
     Record,
+    /// The blob at this index in the record's blob list.
     Blob(u32),
+    /// The nested slot at this index inside the record's plaintext.
     Slot(u32),
 }
 
 impl Position<'_> {
+    /// The associated data for a ciphertext at this position.
     pub fn aad(&self) -> Vec<u8> {
         let mut w = Writer::tagged(label::AAD);
         w.u8(self.suite).raw(&self.author.0).str(self.collection).str(self.rkey);
@@ -130,6 +152,7 @@ impl Position<'_> {
         };
         w.finish()
     }
+    /// The same record, a different part of it.
     pub fn with_part(&self, part: Part) -> Self {
         Position { part, ..self.clone() }
     }
@@ -137,22 +160,25 @@ impl Position<'_> {
 
 /// Pads `content` into exactly `plaintext_len` bytes: u32 length, content, zeros.
 pub fn pad(content: &[u8], plaintext_len: usize) -> Result<Zeroizing<Vec<u8>>> {
-    if content.len() + 4 > plaintext_len {
+    if content.len() + LENGTH_PREFIX_LEN > plaintext_len {
         return Err(Error::TooLarge(content.len()));
     }
     let mut v = Zeroizing::new(vec![0u8; plaintext_len]);
-    v[..4].copy_from_slice(&(content.len() as u32).to_be_bytes());
-    v[4..4 + content.len()].copy_from_slice(content);
+    let (prefix, body) = v.split_at_mut(LENGTH_PREFIX_LEN);
+    prefix.copy_from_slice(&(content.len() as u32).to_be_bytes());
+    body[..content.len()].copy_from_slice(content);
     Ok(v)
 }
 
+/// Reverses [`pad`]. Fails if the length prefix runs past the end or any
+/// padding byte is not zero.
 pub fn unpad(padded: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    if padded.len() < 4 {
+    let Some((prefix, body)) = padded.split_first_chunk::<LENGTH_PREFIX_LEN>() else {
+        return Err(Error::Malformed("padding"));
+    };
+    let n = u32::from_be_bytes(*prefix) as usize;
+    if n > body.len() || body[n..].iter().any(|&b| b != 0) {
         return Err(Error::Malformed("padding"));
     }
-    let n = u32::from_be_bytes(padded[..4].try_into().unwrap()) as usize;
-    if 4 + n > padded.len() || padded[4 + n..].iter().any(|&b| b != 0) {
-        return Err(Error::Malformed("padding"));
-    }
-    Ok(Zeroizing::new(padded[4..4 + n].to_vec()))
+    Ok(Zeroizing::new(body[..n].to_vec()))
 }

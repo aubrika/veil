@@ -4,10 +4,12 @@
 //! followed by the suite byte, so no two uses can produce the same key.
 
 use crate::codec::Writer;
+use crate::suite::HASH_LEN;
 use hkdf::Hkdf;
 use sha2::{Digest, Sha384};
 
-pub fn sha384(parts: &[&[u8]]) -> [u8; 48] {
+/// SHA-384 of the concatenation of `parts`.
+pub fn sha384(parts: &[&[u8]]) -> [u8; HASH_LEN] {
     let mut h = Sha384::new();
     for p in parts {
         h.update(p);
@@ -20,6 +22,7 @@ pub fn hkdf(salt: Option<&[u8]>, ikm: &[u8], info: &[u8], out: &mut [u8]) {
     Hkdf::<Sha384>::new(salt, ikm).expand(info, out).expect("HKDF output length within limit");
 }
 
+/// HKDF-SHA384 with a 32-byte output.
 pub fn hkdf32(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> [u8; 32] {
     let mut o = [0u8; 32];
     hkdf(salt, ikm, info, &mut o);

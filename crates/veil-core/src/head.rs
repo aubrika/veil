@@ -13,8 +13,10 @@ use crate::suite::*;
 use crate::{Error, Identity, Result, Rng};
 use std::collections::BTreeMap;
 
+/// The list of every record in a Veil except the head, with each record's hash.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Index {
+    /// Record hashes, keyed by (collection, record key).
     pub entries: BTreeMap<(String, String), [u8; HASH_LEN]>,
 }
 
@@ -22,25 +24,27 @@ impl Index {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::tagged("veil/index/v1");
         w.u32(self.entries.len() as u32);
-        for ((c, r), h) in &self.entries {
-            w.str(c).str(r).raw(h);
+        for ((collection, rkey), hash) in &self.entries {
+            w.str(collection).str(rkey).raw(hash);
         }
         w.finish()
     }
 
+    /// Parses an index. Entries must be in strictly ascending order, so each
+    /// index has exactly one encoding.
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
         let mut r = Reader::new(b, "index");
         r.expect_tag("veil/index/v1")?;
         let n = r.u32()?;
         let mut entries = BTreeMap::new();
-        let mut last: Option<(String, String)> = None;
         for _ in 0..n {
-            let k = (r.string()?, r.string()?);
-            if last.as_ref().is_some_and(|l| l >= &k) {
+            let collection = r.string()?;
+            let rkey = r.string()?;
+            let key = (collection, rkey);
+            if entries.last_key_value().is_some_and(|(last, _)| last >= &key) {
                 return Err(Error::Malformed("index order"));
             }
-            last = Some(k.clone());
-            entries.insert(k, r.array()?);
+            entries.insert(key, r.array()?);
         }
         r.end()?;
         Ok(Index { entries })
@@ -62,11 +66,13 @@ impl Index {
         self.entries.get(&(collection.to_string(), rkey.to_string()))
     }
 
+    /// Record keys listed in `collection`.
     pub fn rkeys<'a>(&'a self, collection: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.entries.keys().filter(move |(c, _)| c == collection).map(|(_, r)| r.as_str())
     }
 }
 
+/// A `<ns>.head` record: the signed statement of what the Veil holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Head {
     pub suite: u8,
@@ -89,11 +95,12 @@ impl Head {
     /// Canonical bytes. The head is not in the index, but the conformance
     /// suite pins its encoding.
     pub fn canonical(&self) -> Vec<u8> {
-        let mut v = self.signed_bytes();
-        v.extend_from_slice(&Writer::default().bytes(&self.signature).0);
-        v
+        let mut w = Writer(self.signed_bytes());
+        w.bytes(&self.signature);
+        w.finish()
     }
 
+    /// Builds and signs a head over `index`.
     pub fn create(sk: &SigningKey, counter: u64, locator: &str, index: &Index, index_blob: Option<BlobRef>, rng: &mut impl Rng) -> Self {
         let mut h = Head {
             suite: SUITE_1,

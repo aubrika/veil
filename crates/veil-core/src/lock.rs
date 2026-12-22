@@ -14,6 +14,8 @@ pub const MAX_KEYS_PER_LOCK: usize = 3;
 
 pub type Key = [u8; KEY_LEN];
 
+/// Builds the lock for `keys`, in any order. Fails with `BadLock` unless there
+/// are 1 to 3 keys and no two are equal.
 pub fn lock(suite: u8, keys: &[&Key]) -> Result<Zeroizing<Key>> {
     if keys.is_empty() || keys.len() > MAX_KEYS_PER_LOCK {
         return Err(Error::BadLock);
@@ -27,7 +29,9 @@ pub fn lock(suite: u8, keys: &[&Key]) -> Result<Zeroizing<Key>> {
     for k in &sorted {
         ikm.extend_from_slice(&k[..]);
     }
-    Ok(Zeroizing::new(hkdf32(None, &ikm, &info(label::LOCK, suite, &[&[sorted.len() as u8]]))))
+    let count = sorted.len() as u8;
+    let info = info(label::LOCK, suite, &[&[count]]);
+    Ok(Zeroizing::new(hkdf32(None, &ikm, &info)))
 }
 
 /// Every lock buildable from `keys`: all subsets of size 1 to 3. For n keys
@@ -48,6 +52,8 @@ pub fn candidate_locks(suite: u8, keys: &[Key]) -> Vec<(Vec<usize>, Zeroizing<Ke
     out
 }
 
+/// Adds the lock built from `keys[idx]` to `out`. A subset containing two
+/// equal keys has no lock, so it is skipped.
 fn push(out: &mut Vec<(Vec<usize>, Zeroizing<Key>)>, suite: u8, keys: &[Key], idx: Vec<usize>) {
     let refs: Vec<&Key> = idx.iter().map(|&i| &keys[i]).collect();
     if let Ok(l) = lock(suite, &refs) {

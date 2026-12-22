@@ -22,11 +22,13 @@ pub const HASH_LEN: usize = 48;
 pub const KEY_LEN: usize = 32;
 /// AES-GCM tag.
 pub const TAG_LEN: usize = 16;
-/// Per-ciphertext salt and commitment.
+/// The random salt stored beside each ciphertext.
 pub const SALT_LEN: usize = 32;
+/// The key commitment stored beside each ciphertext.
 pub const COMMITMENT_LEN: usize = 32;
 /// A grant entry: ML-KEM ciphertext plus the AEAD-sealed 32-byte pair key.
 pub const GRANT_ENTRY_LEN: usize = KEM_CIPHERTEXT_LEN + KEY_LEN + TAG_LEN; // 1616
+/// Entries in one grant record. Unused entries are random bytes.
 pub const GRANT_ENTRIES_PER_PAGE: usize = 16;
 
 /// HPKE identifiers (draft-ietf-hpke-pq, RFC 9180).
@@ -34,6 +36,7 @@ pub const HPKE_KEM_ML_KEM_1024: u16 = 0x0042;
 pub const HPKE_KDF_HKDF_SHA384: u16 = 0x0002;
 pub const HPKE_AEAD_AES_256_GCM: u16 = 0x0002;
 
+/// Returns `Err(UnsupportedSuite)` unless `suite` is one this crate implements.
 pub fn check(suite: u8) -> Result<()> {
     if suite == SUITE_1 { Ok(()) } else { Err(Error::UnsupportedSuite(suite)) }
 }
