@@ -18,7 +18,7 @@ type Hex = string;
 interface JsonBytes { $bytes: string }
 interface KeyRecordJson {
   suite: number; verificationKey: JsonBytes; encryptionKey: JsonBytes; seq: number; signature: JsonBytes;
-  predecessors: { verificationKey: JsonBytes; signature: JsonBytes }[];
+  predecessors: { suite: number; verificationKey: JsonBytes; signature: JsonBytes }[];
 }
 interface HeadJson { suite: number; identity: JsonBytes; counter: number; locator: string; indexHash: JsonBytes; signature: JsonBytes }
 interface BoxJson { suite: number; salt: JsonBytes; commitment: JsonBytes; ciphertext: JsonBytes }
@@ -33,11 +33,13 @@ type LinkJson = { veil: string } | { pointer: JsonBytes } | { account: string };
 type PartKind = 'record' | 'blob' | 'slot' | 'slotted';
 interface Part { kind: PartKind; index: number }
 interface KeyRecordExpect { identity: Hex; root: Hex; successions: [Hex, Hex][] }
+interface AddressExpect { suite: number; identity: Hex }
 interface IndexEntry { collection: string; rkey: string; hash: Hex }
 
 interface Vectors {
   namespace: string;
   identity: { signing_seed: Hex; verification_key: Hex; identity: Hex; address: string; locator: string; address_with_locator: string }[];
+  address: { address: string; expect: AddressExpect | 'fail' }[];
   kem: { seed: Hex; encryption_key: Hex }[];
   derive: {
     pair: { pair_root: Hex; owner: Hex; reader: Hex; epoch: number; key: Hex }[];
@@ -48,7 +50,7 @@ interface Vectors {
   };
   seal: { author: Hex; collection: string; rkey: string; part: Part; key: Hex; salt: Hex; aad: Hex; commitment: Hex; plaintext: Hex; ciphertext: Hex }[];
   grant: { reader_kem_seed: Hex; entry: Hex; owner: Hex; reader: Hex; expect: Hex | 'fail' }[];
-  key_record: { record: KeyRecordJson; pinned: Hex; expect: KeyRecordExpect | 'fail' }[];
+  key_record: { record: KeyRecordJson; pinned: Hex; pinned_suite: number; expect: KeyRecordExpect | 'fail' }[];
   head: { record: HeadJson; verification_key: Hex; highest_seen: number; index: Hex; expect: 'ok' | 'fail' }[];
   index: { entries: IndexEntry[]; bytes: Hex; hash: Hex }[];
   delivery_open: { record: BoxJson; owner: Hex; pair_key: Hex; rkey: string; keys: { kind: number; key: Hex }[] }[];
@@ -97,7 +99,12 @@ const info = (label: string, fields: Uint8Array[]): Uint8Array => {
 const be32 = (x: number): Uint8Array => new Writer().u32(x).done();
 
 // ---- primitives as Veil uses them
-const identityOf = (vk: Uint8Array): Uint8Array => sha384(cat(Uint8Array.of(1), vk));
+// This checker has suite 1 only.
+const SUITE = 1;
+const requireSuite = (suite: number): void => {
+  if (suite !== SUITE) throw new Error('unsupported suite ' + suite);
+};
+const identityOf = (vk: Uint8Array): Uint8Array => sha384(cat(Uint8Array.of(SUITE), vk));
 // Lowercase RFC 4648 base32, without padding.
 const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
 const base32 = (b: Uint8Array): string => {
@@ -111,12 +118,41 @@ const base32 = (b: Uint8Array): string => {
   if (bits > 0) out += BASE32_ALPHABET[(val << (5 - bits)) & 31];
   return out;
 };
-// An address is the identity and a 4-byte checksum in base32, then the
-// locator, if there is one.
+const unbase32 = (s: string): Uint8Array => {
+  let bits = 0, val = 0;
+  const out: number[] = [];
+  for (const c of s) {
+    const x = BASE32_ALPHABET.indexOf(c);
+    if (x < 0) throw new Error('base32');
+    val = ((val << 5) | x) & 0xffff;
+    bits += 5;
+    if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  // What is left over is padding: fewer than 5 bits, all zero.
+  if (bits >= 5 || (val & ((1 << bits) - 1)) !== 0) throw new Error('base32 padding');
+  return Uint8Array.from(out);
+};
+// An address is the suite byte, the identity and a 4-byte checksum in base32,
+// then the locator, if there is one.
+const addressChecksum = (body: Uint8Array): Uint8Array => sha384(cat(enc.encode('veil/address/v1'), body)).slice(0, 4);
 const address = (id: Uint8Array, loc?: string): string => {
-  const checksum = sha384(cat(enc.encode('veil/address/v1'), id)).slice(0, 4);
-  const base = 'veil:' + base32(cat(id, checksum));
+  const body = cat(Uint8Array.of(SUITE), id);
+  const base = 'veil:' + base32(cat(body, addressChecksum(body)));
   return loc ? `${base}@${loc}` : base;
+};
+const parseAddress = (s: string): AddressExpect & { locator?: string } => {
+  if (!s.startsWith('veil:')) throw new Error('prefix');
+  const [text, locator, ...more] = s.slice(5).split('@');
+  if (text === undefined || more.length > 0) throw new Error('address');
+  if (locator !== undefined && !locator.startsWith('did:')) throw new Error('locator');
+  const raw = unbase32(text.toLowerCase());
+  if (raw.length !== 1 + 48 + 4) throw new Error('length');
+  const body = raw.slice(0, 49);
+  if (!eq(raw.slice(49), addressChecksum(body))) throw new Error('checksum');
+  const suite = body[0];
+  if (suite === undefined) throw new Error('length');
+  requireSuite(suite);
+  return { suite, identity: hex(body.slice(1)), ...(locator === undefined ? {} : { locator }) };
 };
 // One key and salt give the AES-256-GCM key, the nonce, and the commitment.
 interface Derived { key: Uint8Array; nonce: Uint8Array; commitment: Uint8Array }
@@ -156,7 +192,7 @@ const hpke = new H.CipherSuite(N.KEM_ML_KEM_1024, H.KDF_HKDF_SHA384, H.AEAD_AES_
 const keySigned = (r: KeyRecordJson): Uint8Array => {
   const w = Writer.tagged('veil/key-record/v1').u8(r.suite).bytes(b64(r.verificationKey)).bytes(b64(r.encryptionKey))
     .u64(r.seq).u32(r.predecessors.length);
-  for (const p of r.predecessors) w.bytes(b64(p.verificationKey)).bytes(b64(p.signature));
+  for (const p of r.predecessors) w.u8(p.suite).bytes(b64(p.verificationKey)).bytes(b64(p.signature));
   return w.done();
 };
 const headSigned = (r: HeadJson): Uint8Array =>
@@ -205,29 +241,44 @@ function canonical(coll: string, record: unknown): Uint8Array {
   }
 }
 const ctx = (s: string): { context: Uint8Array } => ({ context: enc.encode(s) });
-function verifyKeyRecord(r: KeyRecordJson, pinned: Uint8Array): KeyRecordExpect {
+function verifyKeyRecord(r: KeyRecordJson, pinned: Uint8Array, pinnedSuite: number): KeyRecordExpect {
+  // Every key in the record, oldest first and ending with the current one.
+  // Each has its own suite. This checker has one suite, so it refuses a
+  // record that holds a key of any other.
+  const chain = [...r.predecessors, r].map((k) => {
+    requireSuite(k.suite);
+    const vk = b64(k.verificationKey);
+    return { suite: k.suite, vk, id: identityOf(vk) };
+  });
   if (!ml_dsa87.verify(b64(r.signature), keySigned(r), b64(r.verificationKey), ctx('veil/key/v1'))) throw new Error('self-signature');
-  const vks = [...r.predecessors.map((p) => b64(p.verificationKey)), b64(r.verificationKey)];
-  const ids = vks.map(identityOf);
-  const start = ids.findIndex((i) => eq(i, pinned));
-  if (start < 0) throw new Error('identity');
-  const successions: [Hex, Hex][] = [];
-  for (let i = start; i < r.predecessors.length; i++) {
-    // Each predecessor signed the verification key that succeeded it.
-    const vk = vks[i];
-    const next = vks[i + 1];
-    const from = ids[i];
-    const to = ids[i + 1];
-    const p = r.predecessors[i];
-    if (!vk || !next || !from || !to || !p) throw new Error('chain');
-    const msg = Writer.tagged('veil/succession-message/v1').u8(r.suite).bytes(next).done();
-    if (!ml_dsa87.verify(b64(p.signature), msg, vk, ctx('veil/succession/v1'))) throw new Error('succession');
-    successions.push([hex(from), hex(to)]);
+  // Every link is checked, not only those after the pinned identity: the
+  // first identity is the root that derivations bind, so it must be proven.
+  for (const [i, p] of r.predecessors.entries()) {
+    const key = chain[i];
+    const next = chain[i + 1];
+    if (!key || !next) throw new Error('chain');
+    if (chain.slice(0, i).some((earlier) => eq(earlier.id, key.id))) throw new Error('chain repeats a key');
+    // Each key signed its own suite, and the suite and key that succeeded it.
+    const msg = Writer.tagged('veil/succession-message/v1').u8(key.suite).u8(next.suite).bytes(next.vk).done();
+    if (!ml_dsa87.verify(b64(p.signature), msg, key.vk, ctx('veil/succession/v1'))) throw new Error('succession');
   }
-  const root = ids[0];
-  const last = ids.at(-1);
+  const start = chain.findIndex((k) => eq(k.id, pinned));
+  const pinnedKey = chain[start];
+  if (!pinnedKey) throw new Error('identity');
+  // The pinned identity is the identity of a key of the pinned suite.
+  if (pinnedKey.suite !== pinnedSuite) throw new Error('pinned under another suite');
+  const successions: [Hex, Hex][] = [];
+  for (let i = start; i + 1 < chain.length; i++) {
+    const from = chain[i];
+    const to = chain[i + 1];
+    if (!from || !to) throw new Error('chain');
+    successions.push([hex(from.id), hex(to.id)]);
+  }
+  const root = chain[0];
+  const last = chain.at(-1);
   if (!root || !last) throw new Error('chain');
-  return { identity: hex(last), root: hex(root), successions };
+  if (chain.slice(0, -1).some((earlier) => eq(earlier.id, last.id))) throw new Error('chain repeats a key');
+  return { identity: hex(last.id), root: hex(root.id), successions };
 }
 const indexBytes = (entries: IndexEntry[]): Uint8Array => {
   const key = (e: IndexEntry): Uint8Array => enc.encode(e.collection + '\0' + e.rkey);
@@ -259,6 +310,14 @@ for (const [i, t] of v.identity.entries()) {
   const vk = ml_dsa87.keygen(unhex(t.signing_seed)).publicKey;
   await check(`identity[${i}]`, () => eq(vk, unhex(t.verification_key)) && eq(identityOf(vk), unhex(t.identity)) &&
     address(identityOf(vk)) === t.address && address(identityOf(vk), t.locator) === t.address_with_locator);
+}
+for (const [i, t] of v.address.entries()) {
+  const expect = t.expect;
+  await check(`address[${i}]`, async () => {
+    if (expect === 'fail') return fails(() => parseAddress(t.address));
+    const a = parseAddress(t.address);
+    return a.suite === expect.suite && a.identity === expect.identity;
+  });
 }
 for (const [i, t] of v.kem.entries()) {
   await check(`kem[${i}]`, () => eq(ml_kem1024.keygen(unhex(t.seed)).publicKey, unhex(t.encryption_key)));
@@ -302,7 +361,7 @@ for (const [i, t] of v.grant.entries()) {
   await check(`grant[${i}]`, async () => (want === 'fail' ? fails(run) : eq(await run(), unhex(want))));
 }
 for (const [i, t] of v.key_record.entries()) {
-  const run = (): KeyRecordExpect => verifyKeyRecord(t.record, unhex(t.pinned));
+  const run = (): KeyRecordExpect => verifyKeyRecord(t.record, unhex(t.pinned), t.pinned_suite);
   const want = t.expect;
   await check(`key_record[${i}]`, async () => (want === 'fail' ? fails(run) : sameExpect(run(), want)));
 }

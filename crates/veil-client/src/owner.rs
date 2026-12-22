@@ -457,7 +457,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             Some(checked) => {
                 // Checked against the identity the caller gave. It must also
                 // lead from this keyring's signing key.
-                checked.key_record.verify_against(&sk.identity())?;
+                checked.key_record.verify_against(&sk.identity(), Some(SUITE))?;
                 checked
             }
             None => fetch_checked(&repo, &sk.identity())?,
@@ -516,7 +516,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     }
 
     pub fn address(&self) -> Address {
-        Address::new(self.identity(), Some(self.repo.did()))
+        Address::new(SUITE, self.identity(), Some(self.repo.did()))
     }
 
     pub fn keyring(&self) -> &Keyring {
@@ -1623,7 +1623,7 @@ struct Checked {
 /// writes, since its holder is about to write to it.
 fn fetch_checked(repo: &impl Repo, identity: &Identity) -> Result<Checked> {
     let Record::Key(key_record) = get_self_record(repo, &nsid::key(), "key record")? else { unreachable!() };
-    let key = key_record.verify_against(identity)?;
+    let key = key_record.verify_against(identity, Some(SUITE))?;
     let Record::Head(head) = get_self_record(repo, &nsid::head(), "head")? else { unreachable!() };
     if key_record.suite != SUITE || head.suite != SUITE {
         return Err(ClientError::Invalid(format!(

@@ -114,6 +114,7 @@ impl Record {
                 "encryptionKey": bytes(&k.encryption_key),
                 "seq": k.seq,
                 "predecessors": k.predecessors.iter().map(|p| json!({
+                    "suite": p.suite.byte(),
                     "verificationKey": bytes(&p.verification_key),
                     "signature": bytes(&p.signature),
                 })).collect::<Vec<_>>(),
@@ -193,6 +194,7 @@ impl Record {
                     .map(|p| {
                         let p = p.as_object().ok_or(Error::Malformed("predecessor"))?;
                         Ok(Predecessor {
+                            suite: suite(p)?,
                             verification_key: get_bytes(p, "verificationKey")?,
                             signature: get_bytes(p, "signature")?,
                         })

@@ -12,7 +12,8 @@ use veil_core::address::Address;
 use veil_core::delivery::{Delivery, KeyEntry, kind};
 use veil_core::grant::{GrantPage, open_entry, seal_entry};
 use veil_core::head::{Head, Index};
-use veil_core::keyrecord::KeyRecord;
+use veil_core::kdf::{format_hash, label};
+use veil_core::keyrecord::{KeyRecord, Predecessor};
 use veil_core::keyring::{Bytes, KdfParams, Keyring, KeyringRecord, OwnKeys};
 use veil_core::keys::{DecryptionKey, SigningKey, VerificationKey};
 use veil_core::lock::{candidate_locks, lock};
@@ -86,9 +87,9 @@ fn generate() -> Value {
                 "signing_seed": h(k.seed()),
                 "verification_key": h(&k.verification_key().0),
                 "identity": h(&k.identity().0),
-                "address": Address::new(k.identity(), None).to_string(),
+                "address": Address::new(SUITE_1, k.identity(), None).to_string(),
                 "locator": LOCATOR,
-                "address_with_locator": Address::new(k.identity(), Some(LOCATOR.into())).to_string(),
+                "address_with_locator": Address::new(SUITE_1, k.identity(), Some(LOCATOR.into())).to_string(),
             })
         })
         .collect::<Vec<_>>();
@@ -225,15 +226,17 @@ fn generate() -> Value {
     let successor = successor_sk.identity();
     let mut tampered = key_record.clone();
     tampered.seq = 4;
-    let key_records = vec![
+    let mut key_records = vec![
         json!({
             "record": Record::Key(key_record.clone()).to_json(),
             "pinned": h(&owner.0),
+            "pinned_suite": 1,
             "expect": { "identity": h(&owner.0), "root": h(&owner.0), "successions": [] },
         }),
         json!({
             "record": Record::Key(successor_record.clone()).to_json(),
             "pinned": h(&owner.0),
+            "pinned_suite": 1,
             "expect": {
                 "identity": h(&successor.0),
                 "root": h(&owner.0),
@@ -243,12 +246,14 @@ fn generate() -> Value {
         json!({
             "record": Record::Key(tampered).to_json(),
             "pinned": h(&owner.0),
+            "pinned_suite": 1,
             "expect": "fail",
             "note": "seq changed after signing",
         }),
         json!({
             "record": Record::Key(key_record.clone()).to_json(),
             "pinned": h(&reader.0),
+            "pinned_suite": 1,
             "expect": "fail",
             "note": "wrong identity",
         }),
@@ -361,8 +366,8 @@ fn generate() -> Value {
     };
     let acknowledgement = veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:abc".into() };
     let records: Vec<Value> = [
-        (Record::Key(key_record), "self"),
-        (Record::Key(successor_record), "self"),
+        (Record::Key(key_record.clone()), "self"),
+        (Record::Key(successor_record.clone()), "self"),
         (Record::Head(head), "self"),
         (Record::Grant(page), "2222222222222222222222222a"),
         (Record::Sealed(sealed), SEALED_RKEY),
@@ -411,11 +416,88 @@ fn generate() -> Value {
         ],
     })];
 
+    // Everything below draws from an RNG of its own, so adding to it leaves
+    // the values above as they are.
+    let mut rng = TestRng::new(b"veil suite 1 test vectors: suites in addresses and chains");
+
+    // Key records again: the suite of the pinned identity, the suite of each
+    // key in the chain, and a chain whose first key signed nothing.
+    let mut other_suite_predecessor = Record::Key(successor_record.clone()).to_json();
+    other_suite_predecessor["predecessors"][0]["suite"] = json!(2);
+    let usurper_sk = SigningKey::from_seed(rng.array());
+    let unsigned_chain = KeyRecord::create(
+        &usurper_sk,
+        dk.encryption_key(),
+        0,
+        // The owner's key, with the signature it gave its real successor.
+        vec![Predecessor { ..successor_record.predecessors[0].clone() }],
+        &mut rng,
+    );
+    key_records.extend([
+        json!({
+            "record": Record::Key(key_record.clone()).to_json(),
+            "pinned": h(&owner.0),
+            "pinned_suite": 2,
+            "expect": "fail",
+            "note": "the identity was pinned as a key of another suite",
+        }),
+        json!({
+            "record": other_suite_predecessor,
+            "pinned": h(&owner.0),
+            "pinned_suite": 1,
+            "expect": "fail",
+            "note": "a key in the chain relabelled as another suite",
+        }),
+        json!({
+            "record": Record::Key(unsigned_chain).to_json(),
+            "pinned": h(&usurper_sk.identity().0),
+            "pinned_suite": 1,
+            "expect": "fail",
+            "note": "names a first key that did not sign over to it",
+        }),
+    ]);
+
+    // Addresses that must not parse.
+    let written = Address::new(SUITE_1, owner, None).to_string();
+    let base32 = |bytes: &[u8]| data_encoding::BASE32_NOPAD.encode(bytes).to_ascii_lowercase();
+    let with_checksum = |body: Vec<u8>| {
+        let sum = format_hash(&[label::ADDRESS_CHECKSUM.as_bytes(), &body]);
+        format!("veil:{}", base32(&[&body[..], &sum[..4]].concat()))
+    };
+    // The last character holds only padding bits, so change the one before.
+    let mut mistyped = written.clone().into_bytes();
+    let at = mistyped.len() - 2;
+    mistyped[at] = if mistyped[at] == b'a' { b'b' } else { b'a' };
+    let addresses = vec![
+        json!({ "address": written, "expect": { "suite": 1, "identity": h(&owner.0) } }),
+        json!({
+            "address": String::from_utf8(mistyped).unwrap(),
+            "expect": "fail",
+            "note": "one character changed",
+        }),
+        json!({
+            "address": with_checksum([&[2u8][..], &owner.0].concat()),
+            "expect": "fail",
+            "note": "a suite this file does not cover, with a correct checksum",
+        }),
+        json!({
+            "address": with_checksum(owner.0.to_vec()),
+            "expect": "fail",
+            "note": "no suite byte",
+        }),
+        json!({
+            "address": format!("{}@example.com", Address::new(SUITE_1, owner, None)),
+            "expect": "fail",
+            "note": "the locator is not a DID",
+        }),
+    ];
+
     json!({
         "description": "Veil suite 1 test vectors, generated by the reference implementation. All byte strings are hex; record bodies are atproto JSON.",
         "suite": SUITE_1.byte(),
         "namespace": nsid::NAMESPACE,
         "identity": identity,
+        "address": addresses,
         "kem": kem,
         "derive": { "pair": pair, "matched": matched, "delivery": delivery, "lock": locks, "lock_candidates": lock_candidates },
         "seal": seal,
@@ -456,9 +538,23 @@ fn check(v: &Value) -> Checker {
         c.check(format!("identity[{i}].vk"), sk.verification_key().0 == unh(&t["verification_key"]));
         c.check(format!("identity[{i}].id"), sk.identity().0.to_vec() == unh(&t["identity"]));
         let a = Address::parse(t["address"].as_str().unwrap()).unwrap();
-        c.check(format!("identity[{i}].address"), a.identity == sk.identity() && a.to_string() == t["address"]);
+        c.check(
+            format!("identity[{i}].address"),
+            a.suite == SUITE_1 && a.identity == sk.identity() && a.to_string() == t["address"],
+        );
         let a = Address::parse(t["address_with_locator"].as_str().unwrap()).unwrap();
         c.check(format!("identity[{i}].locator"), a.locator.as_deref() == t["locator"].as_str());
+    }
+    for (i, t) in v["address"].as_array().unwrap().iter().enumerate() {
+        let parsed = Address::parse(t["address"].as_str().unwrap());
+        let ok = match (&parsed, expect_fail(t)) {
+            (Err(_), true) => true,
+            (Ok(a), false) => {
+                u64::from(a.suite.byte()) == t["expect"]["suite"] && a.identity == ident(&t["expect"]["identity"])
+            }
+            _ => false,
+        };
+        c.check(format!("address[{i}]"), ok);
     }
     for (i, t) in v["kem"].as_array().unwrap().iter().enumerate() {
         let dk = DecryptionKey::from_seed(arr(&t["seed"]));
@@ -519,7 +615,11 @@ fn check(v: &Value) -> Checker {
     }
     for (i, t) in v["key_record"].as_array().unwrap().iter().enumerate() {
         let verified = match Record::from_json(&nsid::key(), &t["record"]) {
-            Ok(Record::Key(k)) => k.verify_against(&ident(&t["pinned"])).ok(),
+            // The pinned identity's suite, as a suite this build has. If it
+            // has no such suite, no key in the record can be of it.
+            Ok(Record::Key(k)) => SuiteId::new(t["pinned_suite"].as_u64().unwrap() as u8)
+                .and_then(|suite| k.verify_against(&ident(&t["pinned"]), Some(suite)))
+                .ok(),
             _ => None,
         };
         let ok = match (&verified, expect_fail(t)) {

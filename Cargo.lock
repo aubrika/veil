@@ -1828,6 +1828,7 @@ dependencies = [
 name = "veil-conformance"
 version = "0.1.0"
 dependencies = [
+ "data-encoding",
  "hex",
  "serde_json",
  "veil-core",

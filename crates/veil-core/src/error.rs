@@ -13,6 +13,11 @@ pub enum Error {
     BadSignature,
     #[error("verification key does not hash to the pinned identity")]
     IdentityMismatch,
+    /// The key with the expected identity is of another suite than expected.
+    /// The suite byte is hashed into an identity, so the same identity under
+    /// another suite can only be a forgery made with that suite's hash.
+    #[error("the key with this identity is of suite {found}, not suite {expected}")]
+    SuiteMismatch { expected: u8, found: u8 },
     #[error("two different successors claim the same identity")]
     SuccessionConflict,
     #[error("decryption failed")]

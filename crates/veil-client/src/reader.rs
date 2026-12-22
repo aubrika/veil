@@ -199,7 +199,7 @@ pub fn fetch_reader_key(host: &impl Host, address: &Address) -> Result<ReaderKey
     let Some(Record::Key(kr)) = fetch_record(host, did, &nsid::key(), nsid::SELF)? else {
         return Err(ClientError::NotFound("key record".into()));
     };
-    let v = kr.verify_against(&address.identity).map_err(|_| ClientError::WrongVeil)?;
+    let v = kr.verify_against(&address.identity, Some(address.suite)).map_err(wrong_veil)?;
     let Some(Record::Head(head)) = fetch_record(host, did, &nsid::head(), nsid::SELF)? else {
         return Err(ClientError::NotFound("head".into()));
     };
@@ -210,6 +210,15 @@ pub fn fetch_reader_key(host: &impl Host, address: &Address) -> Result<ReaderKey
     let suite = kr.suite;
     require_listed(suite, &index, &Record::Key(kr), nsid::SELF)?;
     Ok(ReaderKey { id: v.root, suite, encryption_key: v.encryption_key, bare: false })
+}
+
+/// A key record that does not lead from the expected identity belongs to
+/// another Veil. Every other failure keeps its own error.
+fn wrong_veil(e: veil_core::Error) -> ClientError {
+    match e {
+        veil_core::Error::IdentityMismatch => ClientError::WrongVeil,
+        e => e.into(),
+    }
 }
 
 /// Fails unless the head is of the key record's suite.
@@ -287,7 +296,17 @@ pub fn open_veil(
     // `expected` is that identity. `entry` identifies this Veil's keyring
     // entry, if we have opened it before. Entries are keyed by the identity
     // pinned most recently, which may be a successor of `expected`.
-    let (expected, entry, did, verified) = match target {
+    //
+    // `expected_suite` is the suite `expected` belongs to: an address states
+    // it, and a keyring entry records it. The key with that identity must be
+    // of that suite.
+    let pinned_suite = |id: &Identity| -> Result<Option<SuiteId>> {
+        // A keyring entry from before suites were recorded has none, and is
+        // given one at this visit.
+        let byte = keyring.veil(id).and_then(|e| e.suite);
+        Ok(byte.map(SuiteId::new).transpose()?)
+    };
+    let (expected, expected_suite, entry, did, verified) = match target {
         Target::Address(a) => {
             let entry = find_entry(keyring, &a.identity);
             // Use the address's locator, or else the last one used for this Veil.
@@ -296,16 +315,16 @@ pub fn open_veil(
                 .clone()
                 .or_else(|| entry.and_then(|id| last_locator(keyring, &id)))
                 .ok_or_else(|| ClientError::Invalid("no locator for this Veil".into()))?;
-            (Some(a.identity), entry, did, true)
+            (Some(a.identity), Some(a.suite), entry, did, true)
         }
         Target::Pinned(id) => {
             let id = find_entry(keyring, id).ok_or_else(|| ClientError::NotFound("Veil not in keyring".into()))?;
             let did = last_locator(keyring, &id).ok_or_else(|| ClientError::Invalid("no locator".into()))?;
             // unwrap(): `find_entry` only returns identities that have an entry.
             let verified = keyring.veil(&id).unwrap().verified;
-            (Some(id), Some(id), did, verified)
+            (Some(id), pinned_suite(&id)?, Some(id), did, verified)
         }
-        Target::UnverifiedDid(did) => (None, None, did.clone(), false),
+        Target::UnverifiedDid(did) => (None, None, None, did.clone(), false),
     };
     let Some(Record::Key(kr)) = fetch_record(host, &did, &nsid::key(), nsid::SELF)? else {
         return Err(ClientError::NotFound("key record".into()));
@@ -313,27 +332,18 @@ pub fn open_veil(
     // A bare DID names no identity. Check the key record against the identity
     // pinned for it if we have opened this Veil before, and otherwise against
     // the identity the record itself claims.
-    let (expected, entry, verified) = match expected {
-        Some(expected) => (expected, entry, verified),
+    let (expected, expected_suite, entry, verified) = match expected {
+        Some(expected) => (expected, expected_suite, entry, verified),
         None => match find_entry(keyring, &kr.identity()) {
             // unwrap(): `find_entry` only returns identities that have an entry.
-            Some(id) => (id, Some(id), keyring.veil(&id).unwrap().verified),
-            None => (kr.identity(), None, false),
+            Some(id) => (id, pinned_suite(&id)?, Some(id), keyring.veil(&id).unwrap().verified),
+            None => (kr.identity(), None, None, false),
         },
     };
-    let checked = kr.verify_against(&expected).map_err(|e| match e {
-        veil_core::Error::IdentityMismatch => ClientError::WrongVeil,
-        e => e.into(),
-    })?;
+    let checked = kr.verify_against(&expected, expected_suite).map_err(wrong_veil)?;
     // The keyring entry that the rest of this function reads and updates.
     let pinned = entry.unwrap_or(expected);
     if let Some(known) = keyring.veil(&pinned) {
-        // The suite is pinned with the identity.
-        if let Some(pinned_suite) = known.suite
-            && pinned_suite != kr.suite.byte()
-        {
-            return Err(ClientError::SuiteChanged { pinned: pinned_suite, served: kr.suite.byte() });
-        }
         // Two different successors of one identity: stop and warn.
         for new in &checked.successions {
             if known.successions.iter().any(|s| s.from.0 == new.from.0 && s.to.0 != new.to.0) {
@@ -341,11 +351,16 @@ pub fn open_veil(
             }
         }
         // The record must also lead from the identity this keyring pinned
-        // last. An older record would undo a succession.
-        if pinned != expected {
-            kr.verify_against(&pinned)
-                .map_err(|_| ClientError::Invalid("key record predates the pinned identity".into()))?;
-        }
+        // last, as a key of the suite pinned with it. An older record would
+        // undo a succession. The suite byte is hashed into an identity, so
+        // the pinned identity under another suite can only be a forgery made
+        // with that suite's hash.
+        kr.verify_against(&pinned, pinned_suite(&pinned)?).map_err(|e| match e {
+            veil_core::Error::IdentityMismatch => {
+                ClientError::Invalid("key record predates the pinned identity".into())
+            }
+            e => e.into(),
+        })?;
         if kr.identity() == pinned && kr.seq < known.key_seq {
             return Err(veil_core::Error::Rollback { got: kr.seq, seen: known.key_seq }.into());
         }

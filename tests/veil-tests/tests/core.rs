@@ -20,13 +20,14 @@ fn rng(tag: &str) -> TestRng {
 #[test]
 fn address_round_trip_and_checksum() {
     let sk = SigningKey::generate(&mut rng("a"));
-    let a = Address::new(sk.identity(), Some("did:plc:abc123".into()));
+    let a = Address::new(SUITE, sk.identity(), Some("did:plc:abc123".into()));
     let s = a.to_string();
     assert!(s.starts_with("veil:"));
     assert_eq!(Address::parse(&s).unwrap(), a);
-    let bare = Address::new(sk.identity(), None).to_string();
-    // "veil:" plus 52 bytes (identity and checksum) in unpadded base32.
-    assert_eq!(bare.len(), 5 + 84);
+    let bare = Address::new(SUITE, sk.identity(), None).to_string();
+    // "veil:" plus 53 bytes (suite, identity and checksum) in unpadded base32.
+    assert_eq!(bare.len(), 5 + 85);
+    assert_eq!(Address::parse(&bare).unwrap().suite, SUITE);
     // flip one character: checksum fails
     let mut b = bare.clone().into_bytes();
     b[10] = if b[10] == b'a' { b'b' } else { b'a' };
@@ -165,10 +166,10 @@ fn key_records_and_succession() {
     let sk = SigningKey::generate(&mut r);
     let dk = DecryptionKey::generate(&mut r);
     let rec = KeyRecord::create(&sk, dk.encryption_key(), 0, vec![], &mut r);
-    let v = rec.verify_against(&sk.identity()).unwrap();
+    let v = rec.verify_against(&sk.identity(), Some(SUITE)).unwrap();
     assert!(v.successions.is_empty());
     let other = SigningKey::generate(&mut r).identity();
-    assert_eq!(rec.verify_against(&other), Err(Error::IdentityMismatch));
+    assert_eq!(rec.verify_against(&other, Some(SUITE)), Err(Error::IdentityMismatch));
     let mut bad = rec.clone();
     bad.seq = 5;
     assert_eq!(bad.verify_self(), Err(Error::BadSignature));
@@ -177,7 +178,7 @@ fn key_records_and_succession() {
     let rec_b = KeyRecord::succeed(&rec, &sk, &sk_b, dk.encryption_key(), &mut r).unwrap();
     let sk_c = SigningKey::generate(&mut r);
     let rec_c = KeyRecord::succeed(&rec_b, &sk_b, &sk_c, dk.encryption_key(), &mut r).unwrap();
-    let v = rec_c.verify_against(&sk.identity()).unwrap();
+    let v = rec_c.verify_against(&sk.identity(), Some(SUITE)).unwrap();
     assert_eq!(v.identity, sk_c.identity());
     assert_eq!(
         v.successions,
@@ -186,11 +187,11 @@ fn key_records_and_succession() {
             Succession { from: sk_b.identity(), to: sk_c.identity() },
         ]
     );
-    assert_eq!(rec_c.verify_against(&sk_b.identity()).unwrap().successions.len(), 1);
+    assert_eq!(rec_c.verify_against(&sk_b.identity(), Some(SUITE)).unwrap().successions.len(), 1);
     // a forged chain link fails
     let mut forged = rec_c.clone();
     forged.predecessors[0].signature[10] ^= 1;
-    assert!(forged.verify_against(&sk.identity()).is_err());
+    assert!(forged.verify_against(&sk.identity(), Some(SUITE)).is_err());
 }
 
 #[test]

@@ -85,7 +85,7 @@ fn forged_successor(victim: &KeyRecord, signature: Vec<u8>) -> (SigningKey, Decr
     let sk = SigningKey::generate(&mut OsRng);
     let dk = DecryptionKey::generate(&mut OsRng);
     let mut chain = victim.predecessors.clone();
-    chain.push(Predecessor { verification_key: victim.verification_key.clone(), signature });
+    chain.push(Predecessor { suite: victim.suite, verification_key: victim.verification_key.clone(), signature });
     let record = KeyRecord::create(&sk, dk.encryption_key(), 0, chain, &mut OsRng);
     (sk, dk, record)
 }
@@ -102,7 +102,7 @@ fn a_key_record_cannot_claim_a_root_that_never_signed_for_it() {
     let (sk, _, forged) = forged_successor(&victim_record, vec![7u8; SIGNATURE_LEN]);
     assert_eq!(forged.root_identity(), victim.identity(), "the record does name the victim as its root");
     assert_eq!(forged.verify_self(), Err(Error::BadSignature));
-    assert_eq!(forged.verify_against(&sk.identity()).err(), Some(Error::BadSignature));
+    assert_eq!(forged.verify_against(&sk.identity(), Some(SUITE)).err(), Some(Error::BadSignature));
 
     // A real succession signature of the victim's, for a different successor.
     victim.succeed_signing_key().unwrap();
@@ -118,8 +118,8 @@ fn a_key_record_cannot_claim_a_root_that_never_signed_for_it() {
     assert!(doubled.verify_self().is_err());
 
     // The genuine chain still verifies, from either end.
-    assert!(succeeded.verify_against(&victim.root()).is_ok());
-    assert!(succeeded.verify_against(&victim.identity()).is_ok());
+    assert!(succeeded.verify_against(&victim.root(), Some(SUITE)).is_ok());
+    assert!(succeeded.verify_against(&victim.identity(), Some(SUITE)).is_ok());
 }
 
 /// Finding 1, as an owner meets it: granting to a Veil whose key record claims
@@ -131,7 +131,7 @@ fn a_granter_refuses_a_veil_that_claims_another_readers_root() {
     let _victim = veil(&host, "did:plc:victim");
     let (sk, _, forged) = forged_successor(&key_record(&host, "did:plc:victim"), vec![7u8; SIGNATURE_LEN]);
     publish_veil(&host, "did:plc:mallory", &sk, forged, None);
-    let address = Address::new(sk.identity(), Some("did:plc:mallory".into()));
+    let address = Address::new(SUITE, sk.identity(), Some("did:plc:mallory".into()));
     assert!(fetch_reader_key(&host, &address).is_err());
 }
 
@@ -148,7 +148,7 @@ fn a_reader_refuses_records_republished_under_a_forged_root() {
 
     let (sk, _, forged) = forged_successor(&key_record(&host, "did:plc:victim"), vec![7u8; SIGNATURE_LEN]);
     publish_veil(&host, "did:plc:mallory", &sk, forged, Some("did:plc:victim"));
-    let address = Address::new(sk.identity(), Some("did:plc:mallory".into()));
+    let address = Address::new(SUITE, sk.identity(), Some("did:plc:mallory".into()));
     assert!(open(&host, &mut bob, Target::Address(address)).is_err());
     // Bob still reads the record where the victim published it.
     assert_eq!(

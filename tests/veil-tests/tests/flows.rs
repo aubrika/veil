@@ -455,7 +455,7 @@ fn hostile_host() {
     host.serve_stale("did:plc:a", None);
 
     // A locator that leads to a different Veil is rejected, not followed.
-    let wrong = Address::new(a.identity(), Some("did:plc:b".into()));
+    let wrong = Address::new(SUITE, a.identity(), Some("did:plc:b".into()));
     assert!(matches!(open(&host, &mut c, Target::Address(wrong)), Err(ClientError::WrongVeil)));
 
     // A head signed by another Veil's key is rejected.
@@ -474,7 +474,8 @@ fn mirrors_and_unverified_dids() {
     a.publish(&[KeyRef::Reader(bid)], b"hi", &[]).unwrap();
     a.commit().unwrap();
     host.mirror("did:plc:a", "did:plc:mirror");
-    let o = open(&host, &mut b, Target::Address(Address::new(a.identity(), Some("did:plc:mirror".into())))).unwrap();
+    let o =
+        open(&host, &mut b, Target::Address(Address::new(SUITE, a.identity(), Some("did:plc:mirror".into())))).unwrap();
     assert!(o.verified && o.mirror);
     assert_eq!(contents(&o), ["hi"]);
     let mut c = veil(&host, "did:plc:c");
@@ -527,7 +528,7 @@ fn succession_and_key_rotation() {
     .unwrap();
     host.mirror("did:plc:a", "did:plc:thief");
     host.tamper("did:plc:thief", &nsid::key(), "self", |v| *v = veil_core::record::Record::Key(forged).to_json());
-    let r = open(&host, &mut b, Target::Address(Address::new(old_id, Some("did:plc:thief".into()))));
+    let r = open(&host, &mut b, Target::Address(Address::new(SUITE, old_id, Some("did:plc:thief".into()))));
     assert!(matches!(r, Err(ClientError::Core(veil_core::Error::SuccessionConflict))), "{:?}", r.err());
 
     // A new reader can still be granted under the rotated encryption key.

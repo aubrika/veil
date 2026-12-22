@@ -46,13 +46,15 @@ encryption key and KEM ciphertext lengths are the suite's own.
 
 | Object | Suite |
 |---|---|
-| Key record: its signature, its succession signatures, and the identities of every key in it | The key record's suite byte |
+| Key record: its own signature, and the identity of its current key | The key record's suite byte |
+| Each earlier key in a key record: its identity, and its signature over the key after it | That key's own suite byte |
 | Head: its signature and `index_hash` | The head's suite byte, which must equal the key record's |
 | Index entries: the hash of every listed record, whatever suite byte that record carries | The head's suite |
 | Sealed, delivery and keyring records: KDF, AEAD, and the lock of a sealed record | The record's own suite byte |
 | Grant page: HPKE and the entry length | The page's suite byte, which is the suite of the keys its entries are sealed to |
 | Bare-key reader id | The suite of the bare key |
-| Address checksum, recovery key checksum, public ack record key, private link pointer | None: `FH`. These carry no suite byte, and changing their hash needs a new version of the format |
+| Address | The address's suite byte says which suite its identity belongs to. Its checksum is `FH` |
+| Address checksum, recovery key checksum, public ack record key, private link pointer | None: `FH`. Changing their hash needs a new version of the format |
 
 A record with a suite byte the reader does not have is rejected when it is
 parsed. Suite bytes `0xF0` to `0xFF` are for tests, and no release writes one.
@@ -61,12 +63,22 @@ The suite byte is hashed into the identity and written into every `info`,
 every associated data and every signed message. Nothing made under one suite
 verifies or opens under another.
 
-A reader records the suite of a Veil's key record when it first opens the
-Veil, and from then on refuses that Veil under any other suite. A Veil cannot
-change suite and keep its identity, so a key record of another suite that
-hashes to a pinned identity can only be a forgery under that suite's hash.
-An address does not carry a suite byte yet, so a first visit has nothing to
-compare with.
+**An identity is pinned with its suite.** An identity belongs to one suite:
+the suite whose byte and hash made it. An address says which, and a reader
+records it with the identity the first time it opens a Veil. From then on the
+reader accepts a key record only if the key in it that has the expected
+identity is a key of the expected suite. The same 48 bytes as the identity of
+a key of another suite can only be a forgery made with that suite's hash, so
+this keeps an identity as strong as its own suite, and not as weak as the
+weakest suite a reader can still read.
+
+**Moving to another suite.** A Veil moves by succession: a key of the old
+suite signs over to a key of the new one. Each key in a key record's chain
+carries its own suite byte for this. Readers follow such a succession, and
+need every suite in the chain to check it. The reference implementation does
+not make one yet; it writes one suite. Derivations and associated data bind
+the root identity, so a move keeps it, and the root stays an identity of the
+suite it was made under.
 
 ## Keys and identities
 
@@ -83,9 +95,15 @@ compare with.
 All derivations and associated data use the **root** identity. Signatures and
 the head's `identity` field use the **current** identity.
 
-**Address:** `"veil:" ‖ base32(identity ‖ c)`, optionally followed by `"@" ‖ DID`.
-Here `c` is the first 4 bytes of `FH("veil/address/v1" ‖ identity)`. An
-address is 89 characters without the locator.
+**Address:** `"veil:" ‖ base32(u8(suite) ‖ identity ‖ c)`, optionally followed
+by `"@" ‖ DID`. `suite` is the suite the identity belongs to. `c` is the first
+4 bytes of `FH("veil/address/v1" ‖ u8(suite) ‖ identity)`. The base32 is
+lowercase without padding, and a parser accepts either case. An address is 90
+characters without the locator.
+
+A parser checks the checksum first, so that a mistyped address is reported as
+mistyped whatever its first byte came out as, and then refuses a suite it does
+not have.
 
 **Record keys:** a random record key is 16 random bytes in base32 (26 characters).
 `key`, `head` and `keyring` use the record key `self`.
@@ -199,18 +217,25 @@ The kinds are 0 (unused, with a random key), 1 (circle), 2 (app audience) and
 
 | Object | Context | Message |
 |---|---|---|
-| Key record | `veil/key/v1` | `tag("veil/key-record/v1") ‖ u8(suite) ‖ bytes(vk) ‖ bytes(ek) ‖ u64(seq) ‖ u32(n) ‖ n × (bytes(pred_vk) ‖ bytes(pred_sig))` |
-| Succession | `veil/succession/v1` | `tag("veil/succession-message/v1") ‖ u8(suite) ‖ bytes(next_vk)` |
+| Key record | `veil/key/v1` | `tag("veil/key-record/v1") ‖ u8(suite) ‖ bytes(vk) ‖ bytes(ek) ‖ u64(seq) ‖ u32(n) ‖ n × (u8(pred_suite) ‖ bytes(pred_vk) ‖ bytes(pred_sig))` |
+| Succession | `veil/succession/v1` | `tag("veil/succession-message/v1") ‖ u8(suite) ‖ u8(next_suite) ‖ bytes(next_vk)` |
 | Head | `veil/head/v1` | `tag("veil/head/v1") ‖ u8(suite) ‖ identity(48) ‖ u64(counter) ‖ str(locator) ‖ index_hash(48)` |
 
-A key record's predecessors are listed oldest first. Each one's signature covers
-the next verification key in the chain, which is the record's own key for the
-last predecessor.
+A key record's predecessors are listed oldest first, each with the suite byte
+of its own key. Each one's signature is made with its own suite's scheme, over
+its own suite byte and the suite byte and verification key of the next key in
+the chain, which is the record's own key for the last predecessor. The
+identity of each key is its own suite's hash of its own suite byte and key.
 
 A key record is valid only if its own signature and **every** predecessor's
-signature verify, and no verification key appears in it twice. This holds
-whichever identity a reader has pinned: the root identity is the first key in
-the chain, and it is these signatures that prove it.
+signature verify, and no identity appears in it twice. This holds whichever
+identity a reader has pinned: the root identity is the first key in the chain,
+and it is these signatures that prove it.
+
+A reader then accepts the record for an identity it expects only if a key in
+the chain has that identity and, where the reader knows the identity's suite
+(from an address or from an earlier visit), that key's suite byte is that
+suite.
 
 ## Index
 

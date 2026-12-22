@@ -50,10 +50,11 @@ cargo test -p veil-tests --features swap-read --test swap                   # on
 cargo test -p veil-tests --features swap --test swap --test flows --test review --test slots   # every flow on the other suite
 ```
 
-A swap does not move a holder's existing keys or records to the new suite. A
-key record cannot yet name a predecessor of another suite, and an address does
-not yet say which suite its identity belongs to, so that move needs format
-changes that are not made yet.
+A swap does not move a holder's existing keys or records to the new suite.
+The format has what that move needs: an address says which suite its identity
+belongs to, and each key in a key record's succession chain carries its own
+suite, so a key of one suite can sign over to a key of another. Readers follow
+such a succession. Nothing makes one yet.
 
 ## A sketch of the API
 
@@ -117,11 +118,13 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
   replacement rewrites every record with slots, so which records hold a used
   slot does not show; and a slot is bound to its layout, record and position.
 - **Swap.** No algorithm crate is used outside `suite/`; every record written
-  carries the active suite; a suite a build lacks is refused; a pinned Veil is
-  refused under another suite; with a second
+  carries the active suite; a suite a build lacks is refused, in a record, an
+  address or a keyring's pin; with a second
   suite compiled in, each suite opens only its own ciphertexts, a reader opens
-  one Veil's records of two suites, and a head of another suite than its key
-  record is refused; and every flow and review test passes with the second
+  one Veil's records of two suites, a head of another suite than its key
+  record is refused, an identity is refused as a key of another suite than
+  its address or the keyring gives, and a succession chain that crosses
+  suites verifies key by key; and every flow and review test passes with the second
   suite active.
 - **Review.** One group of tests for each finding of the December 2026 review:
   a key record that claims a root it has no signed succession from, a keyring
