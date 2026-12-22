@@ -274,10 +274,10 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
             let mut v = Vec::new();
             for p in &pair_keys {
                 let rkey = Delivery::rkey(veil_core::suite::SUITE_1, &p.key.0, &root);
-                if let Some(r) = fetch_record(host, &did, &nsid::delivery(), &rkey)? {
-                    if index.get(&nsid::delivery(), &rkey) == Some(&r.hash()) {
-                        v.push((rkey, r));
-                    }
+                if let Some(r) = fetch_record(host, &did, &nsid::delivery(), &rkey)?
+                    && index.get(&nsid::delivery(), &rkey) == Some(&r.hash())
+                {
+                    v.push((rkey, r));
                 }
             }
             v

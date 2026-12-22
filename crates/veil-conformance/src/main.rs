@@ -61,7 +61,7 @@ fn generate() -> Value {
     let owner = sk.identity();
     let reader = sk2.identity();
 
-    let identity = vec![sk.clone(), sk2.clone()]
+    let identity = [sk.clone(), sk2.clone()]
         .iter()
         .map(|k| {
             json!({
@@ -74,7 +74,7 @@ fn generate() -> Value {
             })
         })
         .collect::<Vec<_>>();
-    let kem = vec![&dk, &reader_dk]
+    let kem = [&dk, &reader_dk]
         .iter()
         .map(|d| json!({ "seed": h(d.seed()), "encryption_key": h(&d.encryption_key().0) }))
         .collect::<Vec<_>>();

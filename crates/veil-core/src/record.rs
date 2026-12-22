@@ -167,10 +167,10 @@ impl Record {
 
     pub fn from_json(collection: &str, v: &Value) -> Result<Record> {
         let o = v.as_object().ok_or(Error::Malformed("record is not an object"))?;
-        if let Some(t) = o.get("$type") {
-            if t.as_str() != Some(collection) {
-                return Err(Error::Malformed("record $type"));
-            }
+        if let Some(t) = o.get("$type")
+            && t.as_str() != Some(collection)
+        {
+            return Err(Error::Malformed("record $type"));
         }
         let r = if collection == nsid::key() {
             Record::Key(KeyRecord {
