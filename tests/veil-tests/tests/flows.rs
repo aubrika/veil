@@ -166,8 +166,8 @@ fn matched_keys_and_requiring_a_match() {
     let mut b = veil(&host, "did:plc:b");
     // The secret a matching protocol would leave both sides holding.
     let shared = [42u8; 32];
-    a.import_match(&b.identity(), &b.root(), &shared);
-    b.import_match(&a.identity(), &a.root(), &shared);
+    a.import_match(&b.identity(), &b.root(), &shared).unwrap();
+    b.import_match(&a.identity(), &a.root(), &shared).unwrap();
     let matches = a.import_audience(kind::APP, "matches", [9; 32]);
     let circle = a.create_audience(kind::CIRCLE, "circle");
     a.admit(&b.root(), matches).unwrap();
@@ -223,8 +223,8 @@ fn locked_by(host: &MemoryHost, did: &str, rkey: &str, key: &[u8; 32]) -> bool {
 
 /// Matches `owner` and `other` with each other.
 fn make_match(owner: &mut TestOwner, other: &mut TestOwner, shared: [u8; 32]) {
-    owner.import_match(&other.identity(), &other.root(), &shared);
-    other.import_match(&owner.identity(), &owner.root(), &shared);
+    owner.import_match(&other.identity(), &other.root(), &shared).unwrap();
+    other.import_match(&owner.identity(), &owner.root(), &shared).unwrap();
 }
 
 /// Ending a match takes back what the match gave. The other member was

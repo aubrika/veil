@@ -1116,17 +1116,52 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// Imports the 32-byte key a matching protocol (such as Hershel) produced
     /// on a mutual pick with another Veil. Two directional pair keys are
     /// derived and stored in that Veil's keyring entry, marked as matched.
-    /// Nothing public is written.
-    pub fn import_match(&mut self, other: &Identity, other_root: &Identity, shared: &[u8; 32]) {
+    /// On a first match, nothing public is written.
+    ///
+    /// A pair that match again get a new key, and the newest key wins: every
+    /// record and nested slot locked with the old outgoing matched key is
+    /// sealed again under the new one, and the delivery under the old key is
+    /// replaced by one under the new key. The incoming key from the earlier
+    /// match is kept, so what the other Veil sealed under it still opens. A
+    /// member who missed the new key opens nothing under it until the pair
+    /// match again. Importing the key the pair already hold changes nothing.
+    pub fn import_match(&mut self, other: &Identity, other_root: &Identity, shared: &[u8; 32]) -> Result<()> {
         let me = self.root();
         let incoming = matched_pair_key(SUITE, shared, other_root, &me);
         let outgoing = matched_pair_key(SUITE, shared, &me, other_root);
-        let e = self.keyring.veil_mut(other);
-        if !e.pair_keys.iter().any(|p| p.key.0 == *incoming) {
-            e.pair_keys.push(PairKeyEntry { key: Bytes(*incoming), matched: true });
-        }
-        e.outgoing_matched = Some(Bytes(*outgoing));
-        e.matched_root = Some(Bytes(other_root.0));
+        self.all_or_nothing(|o| {
+            let e = o.keyring.veil_mut(other);
+            if !e.pair_keys.iter().any(|p| p.key.0 == *incoming) {
+                e.pair_keys.push(PairKeyEntry { key: Bytes(*incoming), matched: true });
+            }
+            let old = o.outgoing_matched_key(other_root);
+            let set_outgoing = |o: &mut Self| {
+                let e = o.keyring.veil_mut(other);
+                e.outgoing_matched = Some(Bytes(*outgoing));
+                e.matched_root = Some(Bytes(other_root.0));
+            };
+            match old {
+                Some(old) if *old == *outgoing => Ok(()),
+                None => {
+                    set_outgoing(o);
+                    Ok(())
+                }
+                Some(old) => {
+                    let old_delivery = Delivery::rkey(SUITE, &old, &me);
+                    let part = other_root.0.to_vec();
+                    o.reseal_where(
+                        move |p| p.kind == lock_part::MATCHED && p.id == part,
+                        move |o| {
+                            set_outgoing(o);
+                            o.stage_delete(&nsid::delivery(), &old_delivery);
+                            Ok(())
+                        },
+                        false,
+                    )?;
+                    o.write_delivery(other_root)
+                }
+            }
+        })
     }
 
     /// Ends a match. The other member keeps whatever they already decrypted,
