@@ -253,7 +253,13 @@ record (`null` for an unused slot) and the slot size. It is left out of the
 CBOR for a record without slots.
 
 An audience's `imported` field is true for a key someone else controls. It is
-left out of the CBOR when false. The keyring's `suite` field is the suite byte
+left out of the CBOR when false.
+
+Each of an audience's `members` records what admitted the reader: a map of
+`id` (the 48-byte reader id) and `tie` (1 for a grant, 2 for a match). A
+member with no recorded tie is the reader id alone, as every member was before
+ties were recorded. When a match ends, the member leaves every audience whose
+entry for them has tie 2 or no tie. The keyring's `suite` field is the suite byte
 of the holder's own keys. It is left out of the CBOR when it is 1.
 
 **Recovery key.** In place of a passphrase, a holder can use 32 random bytes

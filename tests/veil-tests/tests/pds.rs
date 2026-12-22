@@ -40,7 +40,7 @@ fn end_to_end_on_a_real_pds() {
     let circle = a.create_audience(kind::CIRCLE, "friends");
     let rk = fetch_reader_key(&host, &b.address()).unwrap();
     a.add_reader(&rk).unwrap();
-    a.admit(&rk.id, circle).unwrap();
+    a.admit(&rk.id, circle, Tie::Grant).unwrap();
     let photo = vec![0xabu8; 100_000];
     let rkey = a.publish(&[KeyRef::Audience(circle)], b"hello from a real PDS", &[&photo]).unwrap();
     a.commit().unwrap();
@@ -129,7 +129,7 @@ fn more_than_200_writes_split_across_commits() {
         let dk = DecryptionKey::generate(&mut OsRng);
         let rk = ReaderKey::bare(dk.encryption_key().clone());
         a.add_reader(&rk).unwrap();
-        a.admit(&rk.id, circle).unwrap();
+        a.admit(&rk.id, circle, Tie::Grant).unwrap();
         readers.push(dk);
     }
     a.publish(&[KeyRef::Audience(circle)], b"to 230 readers", &[]).unwrap();
@@ -152,7 +152,7 @@ fn restore_on_a_real_pds() {
     let circle = a.create_audience(kind::CIRCLE, "friends");
     let rk = fetch_reader_key(&host, &b.address()).unwrap();
     a.add_reader(&rk).unwrap();
-    a.admit(&rk.id, circle).unwrap();
+    a.admit(&rk.id, circle, Tie::Grant).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"kept", &[]).unwrap();
     a.commit().unwrap();
     let identity = a.identity();

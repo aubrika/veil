@@ -185,7 +185,7 @@ fn removed_reader(host: &MemoryHost, store: KeyringStore) -> Removed {
     let mut reader = veil(host, "did:plc:x");
     let circle = owner.create_audience(kind::CIRCLE, "circle");
     let reader_id = grant(host, &mut owner, &reader);
-    owner.admit(&reader_id, circle).unwrap();
+    owner.admit(&reader_id, circle, Tie::Grant).unwrap();
     let before = owner.publish(&[KeyRef::Audience(circle)], b"before", &[]).unwrap();
     owner.commit().unwrap();
     let stale = owner.keyring().clone();
@@ -367,8 +367,8 @@ fn an_imported_audience_key_is_never_replaced() {
     let bid = grant(&host, &mut a, &b);
     let cid = grant(&host, &mut a, &c);
     for id in [bid, cid] {
-        a.admit(&id, members).unwrap();
-        a.admit(&id, own).unwrap();
+        a.admit(&id, members, Tie::Grant).unwrap();
+        a.admit(&id, own, Tie::Grant).unwrap();
     }
     let profile = a.publish(&[KeyRef::Audience(members)], b"profile under the app key", &[]).unwrap();
     a.commit().unwrap();
@@ -553,16 +553,16 @@ fn admitting_past_the_delivery_limit_changes_nothing() {
     let circles: Vec<AudienceId> =
         (0..=DELIVERY_SLOTS).map(|i| a.create_audience(kind::CIRCLE, &format!("c{i}"))).collect();
     for circle in &circles[..DELIVERY_SLOTS] {
-        a.admit(&bid, *circle).unwrap();
+        a.admit(&bid, *circle, Tie::Grant).unwrap();
     }
-    let error = a.admit(&bid, circles[DELIVERY_SLOTS]).unwrap_err();
+    let error = a.admit(&bid, circles[DELIVERY_SLOTS], Tie::Grant).unwrap_err();
     assert!(error.to_string().contains("32 audience keys"), "{error}");
     let listed = a.audiences().iter().filter(|s| s.members.contains(&bid)).count();
     assert_eq!(listed, DELIVERY_SLOTS);
     // Admitting to an audience the reader is already in is still fine.
-    a.admit(&bid, circles[0]).unwrap();
+    a.admit(&bid, circles[0], Tie::Grant).unwrap();
     // Changes that rewrite every delivery still go through.
-    a.admit(&cid, circles[0]).unwrap();
+    a.admit(&cid, circles[0], Tie::Grant).unwrap();
     a.remove(&cid, circles[0]).unwrap();
     a.commit().unwrap();
 }

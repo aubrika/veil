@@ -89,7 +89,7 @@ fn profile() -> Profile {
         let key = fetch_reader_key(&host, &reader.address()).unwrap();
         owner.add_reader(&key).unwrap();
         for audience in audiences {
-            owner.admit(&key.id, *audience).unwrap();
+            owner.admit(&key.id, *audience, Tie::Grant).unwrap();
         }
         key.id
     };
@@ -325,8 +325,8 @@ fn ending_a_match_closes_the_matches_slot_to_them() {
         owner.add_reader(&key).unwrap();
         owner.import_match(&other.identity(), &other.root(), &shared).unwrap();
         other.import_match(&owner.identity(), &owner.root(), &shared).unwrap();
-        owner.admit(&key.id, members).unwrap();
-        owner.admit(&key.id, matches).unwrap();
+        owner.admit(&key.id, members, Tie::Grant).unwrap();
+        owner.admit(&key.id, matches, Tie::Match).unwrap();
     }
     let lock_for_matches = [KeyRef::Audience(matches)];
     let slots = [Some(Slot { lock: &lock_for_matches, content: b"matches section" }), None];
@@ -342,7 +342,7 @@ fn ending_a_match_closes_the_matches_slot_to_them() {
     assert_eq!(slots_of(&read(&host, &mut ex, &owner).unwrap()), [(0, "matches section".to_string())]);
     let old_matches_key = audience_key(&owner, matches);
 
-    owner.end_match(&ex.root(), &[matches]).unwrap();
+    owner.end_match(&ex.root()).unwrap();
     owner.commit().unwrap();
 
     // Still a member: the profile opens, and the matches section does not.
@@ -466,11 +466,11 @@ fn rematch() -> Rematch {
     let circle = owner.create_audience(kind::CIRCLE, "circle");
     let friend_id = fetch_reader_key(&host, &friend.address()).unwrap().id;
     owner.add_reader(&fetch_reader_key(&host, &friend.address()).unwrap()).unwrap();
-    owner.admit(&friend_id, members).unwrap();
-    owner.admit(&friend_id, circle).unwrap();
+    owner.admit(&friend_id, members, Tie::Grant).unwrap();
+    owner.admit(&friend_id, circle, Tie::Grant).unwrap();
     owner.import_match(&matched.identity(), &matched.root(), &[1; 32]).unwrap();
     matched.import_match(&owner.identity(), &owner.root(), &[1; 32]).unwrap();
-    owner.admit(&matched.root(), members).unwrap();
+    owner.admit(&matched.root(), members, Tie::Match).unwrap();
     let locks = [vec![KeyRef::Audience(circle)], vec![KeyRef::Matched(matched.root())]];
     let slots = [
         Some(Slot { lock: &locks[0], content: b"circle section" }),
@@ -533,7 +533,7 @@ fn matching_again_seals_under_the_new_key() {
     r.owner.rekey_audiences(&[r.members]).unwrap();
     r.owner.commit().unwrap();
     assert_eq!(slots_of(&read(&r.host, &mut r.matched, &r.owner).unwrap()), [(1, "for this match".to_string())]);
-    r.owner.end_match(&r.matched.root(), &[r.members]).unwrap();
+    r.owner.end_match(&r.matched.root()).unwrap();
     r.owner.commit().unwrap();
     assert!(read(&r.host, &mut r.matched, &r.owner).is_none());
 }

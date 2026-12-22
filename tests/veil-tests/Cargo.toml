@@ -21,5 +21,7 @@ sha2.workspace = true
 data-encoding.workspace = true
 
 [dev-dependencies]
+ciborium.workspace = true
 hex.workspace = true
+serde.workspace = true
 zeroize.workspace = true

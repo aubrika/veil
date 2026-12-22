@@ -2,7 +2,7 @@ use veil_core::delivery::{Delivery, KeyEntry, kind};
 use veil_core::grant::{GrantPage, open_entry, seal_entry};
 use veil_core::head::{Head, Index};
 use veil_core::keyrecord::{KeyRecord, Succession};
-use veil_core::keyring::{KdfParams, Keyring, KeyringRecord, OwnKeys};
+use veil_core::keyring::{Audience, Bytes, KdfParams, Keyring, KeyringRecord, Member, OwnKeys, Tie};
 use veil_core::keys::{DecryptionKey, SigningKey};
 use veil_core::lock::{candidate_locks, lock};
 use veil_core::pair::{granted_pair_key, matched_pair_key};
@@ -243,6 +243,52 @@ fn keyring_round_trip() {
     let rr = Record::Keyring(rec);
     let back = Record::from_json(&nsid::keyring(), &rr.to_json()).unwrap();
     assert_eq!(back, rr);
+}
+
+/// What admitted each audience member is recorded with them. A member with no
+/// tie is encoded as the reader id alone, which is how every member was
+/// encoded before ties were recorded, so earlier keyrings still read.
+#[test]
+fn audience_members_keep_their_ties_and_earlier_keyrings_read() {
+    let ids = [Bytes([1; 48]), Bytes([2; 48]), Bytes([3; 48])];
+
+    // Written before ties: a list of 48-byte strings.
+    let earlier: Vec<Member> = ciborium::from_reader(&cbor(&ids.to_vec())[..]).unwrap();
+    assert!(earlier.iter().zip(&ids).all(|(m, id)| m.id == *id && m.tie.is_none()));
+    // A member with no tie is written exactly as before.
+    let untied: Vec<Member> = ids.iter().map(|id| Member { id: *id, tie: None }).collect();
+    assert_eq!(cbor(&untied), cbor(&ids.to_vec()));
+
+    // Ties come back through a whole keyring.
+    let mut kr = Keyring::new();
+    kr.audiences.push(Audience {
+        id: Bytes([9; 16]),
+        kind: 1,
+        label: "circle".into(),
+        key: Bytes([7; 32]),
+        members: vec![
+            Member { id: ids[0], tie: Some(Tie::Grant) },
+            Member { id: ids[1], tie: Some(Tie::Match) },
+            Member { id: ids[2], tie: None },
+        ],
+        imported: false,
+    });
+    assert_eq!(Keyring::from_cbor(&kr.to_cbor()).unwrap(), kr);
+
+    // A tie this version does not know is refused rather than guessed.
+    #[derive(serde::Serialize)]
+    struct Tied {
+        id: Bytes<48>,
+        tie: u8,
+    }
+    let unknown = cbor(&vec![Tied { id: ids[0], tie: 3 }]);
+    assert!(ciborium::from_reader::<Vec<Member>, _>(&unknown[..]).is_err());
+}
+
+fn cbor(v: &impl serde::Serialize) -> Vec<u8> {
+    let mut out = Vec::new();
+    ciborium::into_writer(v, &mut out).unwrap();
+    out
 }
 
 #[test]

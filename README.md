@@ -58,7 +58,7 @@ changes that are not made yet.
 ## A sketch of the API
 
 ```rust
-use veil_client::{Owner, KeyRef, KeyringStore, open_veil, Target, OpenOptions};
+use veil_client::{Owner, KeyRef, KeyringStore, Tie, open_veil, Target, OpenOptions};
 use veil_client::reader::fetch_reader_key;
 
 // Owner: create a Veil, a circle, grant a reader, publish under the circle.
@@ -66,7 +66,7 @@ let mut alice = Owner::create(repo, OsRng, KeyringStore::from_passphrase(pass, k
 let friends = alice.create_audience(kind::CIRCLE, "friends");
 let bob = fetch_reader_key(&host, &bob_address)?;
 alice.add_reader(&bob)?;
-alice.admit(&bob.id, friends)?;
+alice.admit(&bob.id, friends, Tie::Grant)?;
 alice.publish(&[KeyRef::Audience(friends)], b"hello", &[])?;
 alice.commit()?;
 
@@ -97,7 +97,9 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
 - **Flows.** Circles, two-key locks, records for one reader, removal and
   revocation (with blobs re-sealed and old blobs deleted), bare-key readers,
   matched keys, requiring a match, ending a match (which replaces the
-  audience keys the match gave), mirrors, unverified DIDs,
+  audience keys the match admitted the member to, as recorded at
+  admission), matching again with a new key, a key replacement that fails
+  changing nothing, mirrors, unverified DIDs,
   succession, encryption key rotation, restore with member confirmation,
   multi-device keyrings, concurrent writers, 400 readers split across commits,
   and public and private links.

@@ -20,3 +20,4 @@ pub use owner::{
     Slot, Slots,
 };
 pub use reader::{LockKey, Me, OpenOptions, Opened, OpenedRecord, OpenedSlot, Target, open_veil};
+pub use veil_core::keyring::Tie;
