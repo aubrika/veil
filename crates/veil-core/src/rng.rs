@@ -4,12 +4,15 @@
 use sha2::{Digest, Sha384};
 
 pub trait Rng {
+    /// Fills `out` with random bytes.
     fn fill(&mut self, out: &mut [u8]);
+    /// Returns `N` random bytes.
     fn array<const N: usize>(&mut self) -> [u8; N] {
         let mut a = [0u8; N];
         self.fill(&mut a);
         a
     }
+    /// Returns `n` random bytes.
     fn vec(&mut self, n: usize) -> Vec<u8> {
         let mut v = vec![0u8; n];
         self.fill(&mut v);

@@ -12,6 +12,7 @@ use crate::keys::{EncryptionKey, SigningKey, VerificationKey};
 use crate::suite::*;
 use crate::{Error, Identity, Result, Rng};
 
+/// A previous signing key in the succession chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Predecessor {
     pub verification_key: Vec<u8>,
@@ -19,12 +20,16 @@ pub struct Predecessor {
     pub signature: Vec<u8>,
 }
 
+/// A `<ns>.key` record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyRecord {
     pub suite: u8,
     pub verification_key: Vec<u8>,
     pub encryption_key: Vec<u8>,
+    /// Rises when the encryption key is replaced. Starts at 0 for each new
+    /// signing key.
     pub seq: u64,
+    /// Previous signing keys, oldest first.
     pub predecessors: Vec<Predecessor>,
     pub signature: Vec<u8>,
 }
@@ -49,6 +54,7 @@ fn succession_message(suite: u8, next_vk: &[u8]) -> Vec<u8> {
 }
 
 impl KeyRecord {
+    /// The identity of the current signing key.
     pub fn identity(&self) -> Identity {
         Identity::of_verification_key(self.suite, &self.verification_key)
     }
@@ -75,11 +81,12 @@ impl KeyRecord {
 
     /// Canonical bytes: everything, including the signature. Hashed into the index.
     pub fn canonical(&self) -> Vec<u8> {
-        let mut v = self.signed_bytes();
-        v.extend_from_slice(&Writer::default().bytes(&self.signature).0);
-        v
+        let mut w = Writer(self.signed_bytes());
+        w.bytes(&self.signature);
+        w.finish()
     }
 
+    /// Builds and self-signs a key record.
     pub fn create(sk: &SigningKey, ek: &EncryptionKey, seq: u64, predecessors: Vec<Predecessor>, rng: &mut impl Rng) -> Self {
         let mut r = KeyRecord {
             suite: SUITE_1,
@@ -98,10 +105,11 @@ impl KeyRecord {
         if old.identity() != old_sk.identity() {
             return Err(Error::IdentityMismatch);
         }
+        let message = succession_message(SUITE_1, &new_sk.verification_key().0);
         let mut chain = old.predecessors.clone();
         chain.push(Predecessor {
             verification_key: old.verification_key.clone(),
-            signature: old_sk.sign(label::SIG_SUCCESSION, &succession_message(SUITE_1, &new_sk.verification_key().0), rng),
+            signature: old_sk.sign(label::SIG_SUCCESSION, &message, rng),
         });
         Ok(Self::create(new_sk, ek, 0, chain, rng))
     }
@@ -118,19 +126,22 @@ impl KeyRecord {
     /// if a valid succession chain leads from `pinned` to it.
     pub fn verify_against(&self, pinned: &Identity) -> Result<VerifiedKey> {
         self.verify_self()?;
+        // Every identity in the chain, oldest first, ending with the current one.
         let mut ids: Vec<Identity> =
             self.predecessors.iter().map(|p| Identity::of_verification_key(self.suite, &p.verification_key)).collect();
         ids.push(self.identity());
         let start = ids.iter().position(|i| i == pinned).ok_or(Error::IdentityMismatch)?;
+        // Check each link from the pinned identity onward: predecessor `i`
+        // must have signed the verification key that comes after it.
         let mut successions = Vec::new();
         for i in start..self.predecessors.len() {
             let p = &self.predecessors[i];
-            let next_vk = self.predecessors.get(i + 1).map(|n| &n.verification_key).unwrap_or(&self.verification_key);
-            VerificationKey::from_bytes(&p.verification_key)?.verify(
-                label::SIG_SUCCESSION,
-                &succession_message(self.suite, next_vk),
-                &p.signature,
-            )?;
+            let next_vk = match self.predecessors.get(i + 1) {
+                Some(next) => &next.verification_key,
+                None => &self.verification_key,
+            };
+            let vk = VerificationKey::from_bytes(&p.verification_key)?;
+            vk.verify(label::SIG_SUCCESSION, &succession_message(self.suite, next_vk), &p.signature)?;
             successions.push((ids[i], ids[i + 1]));
         }
         Ok(VerifiedKey {

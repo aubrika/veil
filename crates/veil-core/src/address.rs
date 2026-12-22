@@ -6,18 +6,21 @@
 //! is identified by SHA-384 of that key.
 
 use crate::kdf::{label, sha384};
+use crate::suite::HASH_LEN;
 use crate::{Error, Result};
 use data_encoding::BASE32_NOPAD;
 use std::fmt;
 
+/// The 48-byte hash that names a Veil (or a bare-key reader; see [`ReaderId`]).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Identity(pub [u8; 48]);
+pub struct Identity(pub [u8; HASH_LEN]);
 
 impl Identity {
+    /// SHA-384(suite || verification key).
     pub fn of_verification_key(suite: u8, vk: &[u8]) -> Self {
         Identity(sha384(&[&[suite], vk]))
     }
-    pub fn as_bytes(&self) -> &[u8; 48] {
+    pub fn as_bytes(&self) -> &[u8; HASH_LEN] {
         &self.0
     }
     pub fn to_hex(&self) -> String {
@@ -41,13 +44,18 @@ impl fmt::Debug for Identity {
 /// length (1 + 2592 bytes against 1568 bytes).
 pub type ReaderId = Identity;
 
+/// The reader id of a reader addressed by a bare ML-KEM-1024 key: SHA-384 of
+/// that key.
 pub fn reader_id_of_bare_key(kem_public_key: &[u8]) -> ReaderId {
     Identity(sha384(&[kem_public_key]))
 }
 
-/// Written form: `veil:` + base32(identity || checksum), lowercase, no padding,
+/// A Veil's identity, and optionally the DID of the repository that hosts it.
+///
+/// Written as `veil:` + base32(identity || checksum), lowercase, no padding,
 /// optionally followed by `@` and the locator DID. The checksum is the first 4
-/// bytes of SHA-384(label || identity).
+/// bytes of SHA-384(label || identity), so a mistyped address is rejected
+/// instead of naming a different Veil.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Address {
     pub identity: Identity,
@@ -56,9 +64,12 @@ pub struct Address {
 
 pub const ADDRESS_PREFIX: &str = "veil:";
 
-fn checksum(id: &Identity) -> [u8; 4] {
-    let mut c = [0u8; 4];
-    c.copy_from_slice(&sha384(&[label::ADDRESS_CHECKSUM.as_bytes(), &id.0])[..4]);
+const CHECKSUM_LEN: usize = 4;
+
+fn checksum(id: &Identity) -> [u8; CHECKSUM_LEN] {
+    let hash = sha384(&[label::ADDRESS_CHECKSUM.as_bytes(), &id.0]);
+    let mut c = [0u8; CHECKSUM_LEN];
+    c.copy_from_slice(&hash[..CHECKSUM_LEN]);
     c
 }
 
@@ -67,6 +78,8 @@ impl Address {
         Address { identity, locator }
     }
 
+    /// Parses the written form. Fails if the prefix, base32, length or
+    /// checksum is wrong, or if the locator is not a DID.
     pub fn parse(s: &str) -> Result<Self> {
         let rest = s.strip_prefix(ADDRESS_PREFIX).ok_or(Error::Malformed("address prefix"))?;
         let (body, locator) = match rest.split_once('@') {
@@ -81,11 +94,13 @@ impl Address {
         let raw = BASE32_NOPAD
             .decode(body.to_ascii_uppercase().as_bytes())
             .map_err(|_| Error::Malformed("address base32"))?;
-        if raw.len() != 52 {
+        if raw.len() != HASH_LEN + CHECKSUM_LEN {
             return Err(Error::Malformed("address length"));
         }
-        let identity = Identity(raw[..48].try_into().unwrap());
-        if raw[48..] != checksum(&identity) {
+        let (id_bytes, check) = raw.split_at(HASH_LEN);
+        // unwrap(): `id_bytes` is exactly HASH_LEN bytes, checked above.
+        let identity = Identity(id_bytes.try_into().unwrap());
+        if check != checksum(&identity) {
             return Err(Error::Malformed("address checksum"));
         }
         Ok(Address { identity, locator })
@@ -110,6 +125,7 @@ pub fn random_rkey(rng: &mut impl crate::Rng) -> String {
     rkey_from_bytes(&rng.array::<16>())
 }
 
+/// Writes 16 bytes as a record key, the same way [`random_rkey`] does.
 pub fn rkey_from_bytes(b: &[u8; 16]) -> String {
     BASE32_NOPAD.encode(b).to_ascii_lowercase()
 }

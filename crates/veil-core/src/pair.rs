@@ -11,6 +11,11 @@ use zeroize::Zeroizing;
 
 pub type Key = [u8; 32];
 
+/// Random bytes in a record key (see [`crate::address::random_rkey`]).
+const RKEY_BYTES: usize = 16;
+
+/// The pair key `owner` grants to `reader` at `epoch`, derived from the owner's
+/// pair root.
 pub fn granted_pair_key(suite: u8, pair_root: &Key, owner: &Identity, reader: &ReaderId, epoch: u32) -> Zeroizing<Key> {
     Zeroizing::new(hkdf32(
         None,
@@ -35,7 +40,7 @@ pub fn delivery_key(suite: u8, pair_key: &Key, owner: &Identity) -> Zeroizing<Ke
 /// The record key of the reader's delivery record. Only holders of the pair key
 /// can compute it or link the record to the reader.
 pub fn delivery_rkey(suite: u8, pair_key: &Key, owner: &Identity) -> String {
-    let mut b = [0u8; 16];
+    let mut b = [0u8; RKEY_BYTES];
     hkdf(None, pair_key, &info(label::DELIVERY_RKEY, suite, &[&owner.0]), &mut b);
     rkey_from_bytes(&b)
 }

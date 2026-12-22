@@ -7,7 +7,7 @@
 //! beside its reference, because the host must see the reference to keep the
 //! blob.
 
-use crate::seal::{pad, unpad, Part, Position, SealedBox};
+use crate::seal::{pad, unpad, Part, Position, SealedBox, LENGTH_PREFIX_LEN};
 use crate::suite::*;
 use crate::{Error, Result, Rng};
 use zeroize::Zeroizing;
@@ -17,11 +17,12 @@ pub const RECORD_SIZES: [usize; 4] = [1 << 10, 1 << 12, 1 << 14, 1 << 16];
 /// Blob ciphertext lengths.
 pub const BLOB_SIZES: [usize; 4] = [1 << 16, 1 << 18, 1 << 20, 1 << 22];
 
-/// Largest content that fits a size class (4-byte length prefix, 16-byte tag).
+/// Largest content that fits a size class, after the tag and length prefix.
 pub fn capacity(size: usize) -> usize {
-    size - TAG_LEN - 4
+    size - TAG_LEN - LENGTH_PREFIX_LEN
 }
 
+/// The smallest of `sizes` that fits `content_len` bytes of content.
 pub fn size_class(sizes: &[usize], content_len: usize) -> Result<usize> {
     sizes.iter().copied().find(|&s| capacity(s) >= content_len).ok_or(Error::TooLarge(content_len))
 }
@@ -33,6 +34,8 @@ pub struct BlobRef {
     pub size: u64,
 }
 
+/// A blob reference in a sealed record, with the salt and commitment needed
+/// to open the blob.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedBlobRef {
     pub blob: BlobRef,
@@ -40,6 +43,7 @@ pub struct SealedBlobRef {
     pub commitment: [u8; COMMITMENT_LEN],
 }
 
+/// A `<ns>.sealed` record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedRecord {
     pub suite: u8,
@@ -54,6 +58,7 @@ pub fn seal_content(lock: &[u8; 32], pos: &Position, content: &[u8], rng: &mut i
     Ok(SealedBox::seal(pos.suite, lock, &pos.with_part(Part::Record).aad(), &pt, rng))
 }
 
+/// Opens record content sealed by [`seal_content`].
 pub fn open_content(lock: &[u8; 32], pos: &Position, sealed: &SealedBox) -> Result<Zeroizing<Vec<u8>>> {
     if !RECORD_SIZES.contains(&sealed.ciphertext.len()) {
         return Err(Error::Malformed("sealed record size"));
@@ -70,6 +75,7 @@ pub fn seal_blob(lock: &[u8; 32], pos: &Position, index: u32, content: &[u8], rn
     Ok((b.ciphertext, b.salt, b.commitment))
 }
 
+/// Opens blob number `index`, given its reference and the downloaded bytes.
 pub fn open_blob(lock: &[u8; 32], pos: &Position, index: u32, r: &SealedBlobRef, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     if !BLOB_SIZES.contains(&bytes.len()) {
         return Err(Error::Malformed("blob size"));
@@ -105,12 +111,14 @@ pub fn seal_slots(
 pub fn open_slots(pos: &Position, slots: &[Vec<u8>], locks: &[[u8; 32]]) -> Vec<(usize, usize, Zeroizing<Vec<u8>>)> {
     let mut out = Vec::new();
     for (i, s) in slots.iter().enumerate() {
+        // A slot that doesn't parse or that no lock matches is unused or not
+        // for this reader. Either way, skip it.
         let Ok(b) = SealedBox::from_bytes(s) else { continue };
-        if let Some(li) = locks.iter().position(|l| b.matches(pos.suite, l))
-            && let Ok(pt) = b.open(pos.suite, &locks[li], &pos.with_part(Part::Slot(i as u32)).aad()).and_then(|p| unpad(&p))
-        {
-            out.push((i, li, pt));
-        }
+        let Some(li) = locks.iter().position(|l| b.matches(pos.suite, l)) else { continue };
+        let aad = pos.with_part(Part::Slot(i as u32)).aad();
+        let Ok(padded) = b.open(pos.suite, &locks[li], &aad) else { continue };
+        let Ok(content) = unpad(&padded) else { continue };
+        out.push((i, li, content));
     }
     out
 }

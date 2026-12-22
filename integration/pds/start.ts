@@ -11,4 +11,5 @@ const stop = async (): Promise<void> => {
 };
 process.on('SIGTERM', () => void stop());
 process.on('SIGINT', () => void stop());
+// Keep the process alive until one of the signals above arrives.
 setInterval(() => {}, 1 << 30);

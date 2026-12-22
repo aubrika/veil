@@ -20,6 +20,7 @@ pub enum LinkRecord {
 }
 
 impl LinkRecord {
+    /// The canonical bytes hashed into the index.
     pub fn canonical(&self) -> Vec<u8> {
         let mut w = Writer::tagged("veil/link/v1");
         match self {
@@ -31,6 +32,8 @@ impl LinkRecord {
     }
 }
 
+/// The value of a private pointer: SHA-384 of the Veil's identity and the
+/// random value kept in the matching [`PrivateAck`].
 pub fn private_pointer(identity: &Identity, nonce: &[u8; 32]) -> [u8; 48] {
     sha384(&[label::LINK_POINTER.as_bytes(), &identity.0, nonce])
 }

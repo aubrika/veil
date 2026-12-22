@@ -22,6 +22,11 @@ use crate::{Error, Identity, Result};
 use data_encoding::BASE64_NOPAD;
 use serde_json::{json, Map, Value};
 
+/// The only keyring KDF suite 1 defines. It is named in the record so a later
+/// suite can change it.
+const KEYRING_KDF: &str = "argon2id";
+
+/// Any Veil record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Record {
     Key(KeyRecord),
@@ -50,6 +55,7 @@ impl Record {
         }
     }
 
+    /// The canonical bytes: what [`hash`](Self::hash) hashes.
     pub fn canonical(&self) -> Vec<u8> {
         match self {
             Record::Key(k) => k.canonical(),
@@ -77,7 +83,8 @@ impl Record {
             }
             Record::Keyring(k) => {
                 let mut w = Writer::tagged("veil/keyring-record/v1");
-                w.u8(k.suite).str("argon2id").u32(k.kdf.mem_kib).u32(k.kdf.iterations).u32(k.kdf.parallelism).raw(&k.kdf.salt);
+                w.u8(k.suite).str(KEYRING_KDF);
+                w.u32(k.kdf.mem_kib).u32(k.kdf.iterations).u32(k.kdf.parallelism).raw(&k.kdf.salt);
                 sealed_box_canonical(&mut w, &k.sealed);
                 w.finish()
             }
@@ -90,6 +97,7 @@ impl Record {
         sha384(&[&self.canonical()])
     }
 
+    /// Blobs this record references, which the host must keep.
     pub fn blob_refs(&self) -> Vec<BlobRef> {
         match self {
             Record::Sealed(s) => s.blobs.iter().map(|b| b.blob.clone()).collect(),
@@ -98,6 +106,7 @@ impl Record {
         }
     }
 
+    /// The atproto JSON form, with `$type` set.
     pub fn to_json(&self) -> Value {
         let mut m = match self {
             Record::Key(k) => json!({
@@ -145,7 +154,7 @@ impl Record {
                 let mut v = json!({
                     "suite": k.suite,
                     "kdf": {
-                        "alg": "argon2id",
+                        "alg": KEYRING_KDF,
                         "memKib": k.kdf.mem_kib,
                         "iterations": k.kdf.iterations,
                         "parallelism": k.kdf.parallelism,
@@ -165,6 +174,8 @@ impl Record {
         m
     }
 
+    /// Parses the atproto JSON form of a record from `collection`. A `$type`,
+    /// if present, must match `collection`.
     pub fn from_json(collection: &str, v: &Value) -> Result<Record> {
         let o = v.as_object().ok_or(Error::Malformed("record is not an object"))?;
         if let Some(t) = o.get("$type")
@@ -221,7 +232,7 @@ impl Record {
             })
         } else if collection == nsid::keyring() {
             let k = o.get("kdf").and_then(|k| k.as_object()).ok_or(Error::Malformed("keyring kdf"))?;
-            if get_str(k, "alg")? != "argon2id" {
+            if get_str(k, "alg")? != KEYRING_KDF {
                 return Err(Error::Malformed("keyring kdf alg"));
             }
             Record::Keyring(KeyringRecord {
@@ -249,10 +260,12 @@ impl Record {
     }
 }
 
+/// Lexicon `bytes`: `{"$bytes": <base64>}`.
 pub fn bytes(b: &[u8]) -> Value {
     json!({ "$bytes": BASE64_NOPAD.encode(b) })
 }
 
+/// A Lexicon blob reference.
 pub fn blob(b: &BlobRef) -> Value {
     json!({ "$type": "blob", "ref": { "$link": b.cid }, "mimeType": "application/octet-stream", "size": b.size })
 }
@@ -274,9 +287,11 @@ fn parse_blob(v: &Value) -> Result<BlobRef> {
         return Err(e);
     }
     let cid = o.get("ref").and_then(|r| r.get("$link")).and_then(|l| l.as_str()).ok_or(e.clone())?;
-    Ok(BlobRef { cid: cid.to_string(), size: o.get("size").and_then(|s| s.as_u64()).ok_or(e)? })
+    let size = o.get("size").and_then(|s| s.as_u64()).ok_or(e)?;
+    Ok(BlobRef { cid: cid.to_string(), size })
 }
 
+/// Reads Lexicon `bytes`. Accepts base64 with or without padding.
 pub fn decode_bytes(v: &Value) -> Option<Vec<u8>> {
     let s = v.get("$bytes")?.as_str()?;
     BASE64_NOPAD.decode(s.trim_end_matches('=').as_bytes()).ok()

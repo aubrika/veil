@@ -7,6 +7,7 @@
 
 use crate::{Error, Result};
 
+/// Builds a canonical encoding. Each method appends one field.
 #[derive(Default)]
 pub struct Writer(pub Vec<u8>);
 
@@ -48,15 +49,17 @@ impl Writer {
     }
 }
 
+/// Reads a canonical encoding field by field. Every failure is
+/// `Error::Malformed(what)`, where `what` names the object being decoded.
 pub struct Reader<'a> {
-    b: &'a [u8],
-    p: usize,
+    buf: &'a [u8],
+    pos: usize,
     what: &'static str,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(b: &'a [u8], what: &'static str) -> Self {
-        Reader { b, p: 0, what }
+        Reader { buf: b, pos: 0, what }
     }
     fn err(&self) -> Error {
         Error::Malformed(self.what)
@@ -65,12 +68,13 @@ impl<'a> Reader<'a> {
         if self.bytes()? == tag.as_bytes() { Ok(()) } else { Err(self.err()) }
     }
     pub fn raw(&mut self, n: usize) -> Result<&'a [u8]> {
-        let end = self.p.checked_add(n).ok_or(self.err())?;
-        let s = self.b.get(self.p..end).ok_or(self.err())?;
-        self.p = end;
+        let end = self.pos.checked_add(n).ok_or(self.err())?;
+        let s = self.buf.get(self.pos..end).ok_or(self.err())?;
+        self.pos = end;
         Ok(s)
     }
     pub fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        // unwrap(): `raw(N)` returns exactly N bytes or an error.
         Ok(self.raw(N)?.try_into().unwrap())
     }
     pub fn u8(&mut self) -> Result<u8> {
@@ -90,9 +94,10 @@ impl<'a> Reader<'a> {
         String::from_utf8(self.bytes()?.to_vec()).map_err(|_| self.err())
     }
     pub fn rest(&self) -> &'a [u8] {
-        &self.b[self.p..]
+        &self.buf[self.pos..]
     }
+    /// Returns an error if any bytes are left unread.
     pub fn end(&self) -> Result<()> {
-        if self.p == self.b.len() { Ok(()) } else { Err(self.err()) }
+        if self.pos == self.buf.len() { Ok(()) } else { Err(self.err()) }
     }
 }
