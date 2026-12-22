@@ -3,6 +3,18 @@
   "private": true,
   "type": "module",
   "description": "Runs a local PLC directory and the reference atproto PDS (via @atproto/dev-env) for Veil's integration test.",
-  "scripts": { "start": "node start.mjs" },
-  "dependencies": { "@atproto/dev-env": "0.10.2" }
+  "scripts": {
+    "typecheck": "tsc",
+    "start": "node start.ts"
+  },
+  "dependencies": {
+    "@atproto/dev-env": "0.10.2"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
+  }
 }

@@ -120,6 +120,8 @@ pub struct AudienceSummary {
 type Key = [u8; 32];
 /// Content and blobs of a sealed record, read before its keys change.
 type Opened = (Zeroizing<Vec<u8>>, Vec<Zeroizing<Vec<u8>>>);
+/// A staged write: (collection, rkey) and the new record, or `None` to delete.
+type Change = ((String, String), Option<Record>);
 
 pub struct Owner<R: Repo, G: Rng> {
     repo: R,
@@ -191,13 +193,13 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             return Err(veil_core::Error::Rollback { got: head.counter, seen: own_counter }.into());
         }
         if head.counter > own_counter {
-            if let KeyringStore::InVeil { key, .. } = &o.store {
-                if let Some(Record::Keyring(kr)) = o.fetch_own(&nsid::keyring(), nsid::SELF).ok() {
-                    let stored = kr.open(key, &o.root())?;
-                    if stored.counter > o.keyring.counter {
-                        let store = std::mem::replace(&mut o.store, KeyringStore::Elsewhere);
-                        return Self::load(o.repo, o.rng, stored, store);
-                    }
+            if let KeyringStore::InVeil { key, .. } = &o.store
+                && let Ok(Record::Keyring(kr)) = o.fetch_own(&nsid::keyring(), nsid::SELF)
+            {
+                let stored = kr.open(key, &o.root())?;
+                if stored.counter > o.keyring.counter {
+                    let store = std::mem::replace(&mut o.store, KeyringStore::Elsewhere);
+                    return Self::load(o.repo, o.rng, stored, store);
                 }
             }
             o.keyring.own.as_mut().unwrap().head_counter = head.counter;
@@ -413,7 +415,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             return Ok(());
         }
         // Split into chunks that fit one repository write.
-        let mut chunks: Vec<Vec<((String, String), Option<Record>)>> = vec![vec![]];
+        let mut chunks: Vec<Vec<Change>> = vec![vec![]];
         let mut json = 0usize;
         for c in changes {
             let size = c.1.as_ref().map(|r| serde_json::to_vec(&r.to_json()).unwrap().len()).unwrap_or(100);
@@ -602,10 +604,10 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         let mut v: Vec<ReaderId> =
             self.keyring.readers.iter().filter(|r| r.grant_page.is_some()).map(|r| Identity(r.id.0)).collect();
         for e in &self.keyring.veils {
-            if let Some(root) = matched_root(e) {
-                if !v.contains(&root) {
-                    v.push(root);
-                }
+            if let Some(root) = matched_root(e)
+                && !v.contains(&root)
+            {
+                v.push(root);
             }
         }
         v
@@ -613,10 +615,10 @@ impl<R: Repo, G: Rng> Owner<R, G> {
 
     fn delivery_pair_keys(&self, reader: &ReaderId) -> Vec<Zeroizing<Key>> {
         let mut out = Vec::new();
-        if let Some(s) = self.reader_state(reader) {
-            if s.grant_page.is_some() {
-                out.push(self.pair_key(reader, s.epoch));
-            }
+        if let Some(s) = self.reader_state(reader)
+            && s.grant_page.is_some()
+        {
+            out.push(self.pair_key(reader, s.epoch));
         }
         for e in &self.keyring.veils {
             if matched_root(e) == Some(*reader) {
@@ -714,11 +716,10 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             move |o| {
                 if let Some((page, slot)) =
                     o.reader_state(&r).and_then(|s| Some((s.grant_page.clone()?, s.grant_slot?)))
+                    && let Record::Grant(mut g) = o.fetch_own(&nsid::grant(), &page)?
                 {
-                    if let Record::Grant(mut g) = o.fetch_own(&nsid::grant(), &page)? {
-                        g.clear_entry(slot as usize, &mut o.rng);
-                        o.stage(Record::Grant(g), &page);
-                    }
+                    g.clear_entry(slot as usize, &mut o.rng);
+                    o.stage(Record::Grant(g), &page);
                 }
                 if let Some(s) = o.reader_state_mut(&r) {
                     s.epoch += 1;

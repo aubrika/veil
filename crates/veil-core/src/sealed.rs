@@ -106,10 +106,10 @@ pub fn open_slots(pos: &Position, slots: &[Vec<u8>], locks: &[[u8; 32]]) -> Vec<
     let mut out = Vec::new();
     for (i, s) in slots.iter().enumerate() {
         let Ok(b) = SealedBox::from_bytes(s) else { continue };
-        if let Some(li) = locks.iter().position(|l| b.matches(pos.suite, l)) {
-            if let Ok(pt) = b.open(pos.suite, &locks[li], &pos.with_part(Part::Slot(i as u32)).aad()).and_then(|p| unpad(&p)) {
-                out.push((i, li, pt));
-            }
+        if let Some(li) = locks.iter().position(|l| b.matches(pos.suite, l))
+            && let Ok(pt) = b.open(pos.suite, &locks[li], &pos.with_part(Part::Slot(i as u32)).aad()).and_then(|p| unpad(&p))
+        {
+            out.push((i, li, pt));
         }
     }
     out

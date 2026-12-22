@@ -287,7 +287,7 @@ impl KeyringRecord {
 
     pub fn open(&self, key: &[u8; 32], owner: &Identity) -> Result<Keyring> {
         check(self.suite)?;
-        if self.sealed.ciphertext.is_empty() || self.sealed.ciphertext.len() % KEYRING_STEP != 0 {
+        if self.sealed.ciphertext.is_empty() || !self.sealed.ciphertext.len().is_multiple_of(KEYRING_STEP) {
             return Err(Error::Malformed("keyring size"));
         }
         let (coll, rkey) = position(owner);

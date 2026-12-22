@@ -44,10 +44,10 @@ pub fn blob_cid(bytes: &[u8]) -> String {
 fn referenced_blobs(v: &Value, out: &mut BTreeSet<String>) {
     match v {
         Value::Object(o) => {
-            if o.get("$type").and_then(|t| t.as_str()) == Some("blob") {
-                if let Some(c) = o.get("ref").and_then(|r| r.get("$link")).and_then(|l| l.as_str()) {
-                    out.insert(c.to_string());
-                }
+            if o.get("$type").and_then(|t| t.as_str()) == Some("blob")
+                && let Some(c) = o.get("ref").and_then(|r| r.get("$link")).and_then(|l| l.as_str())
+            {
+                out.insert(c.to_string());
             }
             o.values().for_each(|x| referenced_blobs(x, out));
         }
@@ -203,10 +203,10 @@ impl Repo for MemoryRepo {
         }
         let mut st = self.host.state.lock().unwrap();
         let repo = st.repos.get_mut(&self.did).ok_or(ClientError::NotFound(self.did.clone()))?;
-        if let Some(s) = swap_commit {
-            if s != format!("commit-{}", repo.commit) {
-                return Err(ClientError::Conflict);
-            }
+        if let Some(s) = swap_commit
+            && s != format!("commit-{}", repo.commit)
+        {
+            return Err(ClientError::Conflict);
         }
         // Validate everything before changing anything: atomic.
         let mut next = repo.records.clone();

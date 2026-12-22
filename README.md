@@ -18,7 +18,7 @@ into storage only chosen readers can open. This is the **reference build of the
 | `crates/veil-conformance` | Generates and checks the test vectors |
 | `lexicons/dev/example` | The seven record lexicons, under the placeholder namespace `dev.example` |
 | `conformance/vectors/suite1.json` | Suite 1 test vectors |
-| `conformance/js` | A second, independent check of the vectors in JavaScript (noble, panva/hpke) |
+| `conformance/ts` | A second, independent check of the vectors in strict TypeScript (noble, panva/hpke) |
 | `integration/pds` | A local reference PDS for the integration test |
 | `docs/FORMATS.md` | Byte-level encodings |
 | `docs/DESIGN-NOTES.md` | Choices made, departures from the specification, open questions |
@@ -28,7 +28,7 @@ into storage only chosen readers can open. This is the **reference build of the
 ```sh
 cargo test                                                    # unit, flow and vector tests
 cargo run -p veil-conformance -- check conformance/vectors/suite1.json
-(cd conformance/js && npm install && npm run check)           # independent check
+(cd conformance/ts && npm install && npm run check)           # independent check (Node 22.18+)
 ```
 
 To test against a real PDS, see [`integration/pds/README.md`](integration/pds/README.md).

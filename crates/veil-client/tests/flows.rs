@@ -106,7 +106,7 @@ fn removal_and_revocation() {
     let rec = oc.records.iter().find(|r| r.rkey == rk).unwrap();
     assert_eq!(&oc.blob(&host, rec, 0).unwrap()[..], b"photo bytes");
     // The old blob was dereferenced and deleted by the host.
-    assert!(host.snapshot("did:plc:a").blobs.get(&old_blob).is_none());
+    assert!(!host.snapshot("did:plc:a").blobs.contains_key(&old_blob));
     // Every delivery record was rewritten, not only Bob's.
     let snap = host.snapshot("did:plc:a");
     for k in &deliveries_before {
