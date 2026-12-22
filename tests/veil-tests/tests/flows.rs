@@ -309,6 +309,42 @@ fn a_granted_reader_keeps_their_other_audiences_when_a_match_ends() {
     assert_eq!(members(friends), vec![bid]);
 }
 
+/// A key replacement that fails part way leaves nothing half done: the
+/// member lists, the keys and the staged writes are what they were. Before,
+/// a failed `remove` left the reader off the list with the key unchanged, and
+/// the next commit published that.
+#[test]
+fn a_failed_key_replacement_changes_nothing() {
+    let host = MemoryHost::new();
+    let mut a = veil(&host, "did:plc:a");
+    let b = veil(&host, "did:plc:b");
+    let mut c = veil(&host, "did:plc:c");
+    let bid = grant(&host, &mut a, &b);
+    make_match(&mut a, &mut c, [3; 32]);
+    let circle = a.create_audience(kind::CIRCLE, "circle");
+    a.admit(&bid, circle).unwrap();
+    a.admit(&c.root(), circle).unwrap();
+    let rkey = a.publish(&[KeyRef::Audience(circle)], b"for the circle", &[]).unwrap();
+    a.commit().unwrap();
+    // The host serves something else at that path, so the record cannot be
+    // read, and so cannot be sealed again under a new key.
+    host.tamper("did:plc:a", &nsid::sealed(), &rkey, |v| v["salt"] = veil_core::record::bytes(&[0; 32]));
+    // A write staged before the failing call is kept.
+    a.publish(&[KeyRef::Audience(circle)], b"staged before", &[]).unwrap();
+    let (keyring, staged) = (a.keyring().clone(), a.staged());
+
+    let unchanged = |a: &TestOwner, what: &str| {
+        assert!(a.keyring() == &keyring, "{what}: the keyring changed");
+        assert_eq!(a.staged(), staged, "{what}: the staged writes changed");
+    };
+    assert!(a.remove(&bid, circle).is_err());
+    unchanged(&a, "remove");
+    assert!(a.revoke(&bid).is_err());
+    unchanged(&a, "revoke");
+    assert!(a.end_match(&c.root(), &[circle]).is_err());
+    unchanged(&a, "end_match");
+}
+
 #[test]
 fn hostile_host() {
     let host = MemoryHost::new();

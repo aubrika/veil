@@ -395,6 +395,13 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// saved. Those are reported, not treated as a failure: the restore would
     /// otherwise leave a Veil that can never be written again.
     pub fn finish_restore(&mut self, confirmed: &[(AudienceId, Vec<ReaderId>)]) -> Result<RestoreReport> {
+        let report = self.all_or_nothing(|o| o.finish_restore_steps(confirmed))?;
+        self.restore_pending = false;
+        self.commit()?;
+        Ok(report)
+    }
+
+    fn finish_restore_steps(&mut self, confirmed: &[(AudienceId, Vec<ReaderId>)]) -> Result<RestoreReport> {
         for (id, members) in confirmed {
             let a = self.audience_mut(*id)?;
             a.members = members.iter().map(|m| Bytes(m.0)).collect();
@@ -423,8 +430,6 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             .map(String::from)
             .collect();
         self.write_all_deliveries()?;
-        self.restore_pending = false;
-        self.commit()?;
         Ok(RestoreReport { unreadable, unlisted })
     }
 
@@ -588,6 +593,28 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             // in the repository.
             self.pending.remove(&path);
         }
+    }
+
+    /// Runs `f`, and if it fails, puts the keyring and the staged writes back
+    /// as they were. A key replacement that fails part way, after a member
+    /// left a list or a delivery was staged for deletion, would otherwise be
+    /// published half done by the next commit.
+    ///
+    /// Blobs already uploaded stay on the host, unreferenced.
+    fn all_or_nothing<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let keyring = self.keyring.clone();
+        let pending = self.pending.clone();
+        let result = f(self);
+        if result.is_err() {
+            self.keyring = keyring;
+            self.pending = pending;
+        }
+        result
+    }
+
+    /// The records the next commit writes or deletes, in path order.
+    pub fn staged(&self) -> Vec<RecordPath> {
+        self.pending.keys().cloned().collect()
     }
 
     /// Returns whether the record will exist after the next commit.
@@ -979,12 +1006,14 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// is dropped from the member list and from their delivery, and nothing
     /// is re-sealed.
     pub fn remove(&mut self, reader: &ReaderId, audience: AudienceId) -> Result<()> {
-        let a = self.audience_mut(audience)?;
-        a.members.retain(|m| m.0 != reader.0);
-        if !a.imported {
-            self.rekey_audiences(&[audience])?;
-        }
-        self.write_all_deliveries()
+        self.all_or_nothing(|o| {
+            let a = o.audience_mut(audience)?;
+            a.members.retain(|m| m.0 != reader.0);
+            if !a.imported {
+                o.rekey_audiences(&[audience])?;
+            }
+            o.write_all_deliveries()
+        })
     }
 
     /// Replaces audience keys and re-seals what they lock. Fails for an
@@ -997,18 +1026,20 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         }
         let ids = ids.to_vec();
         let parts: Vec<Vec<u8>> = ids.iter().map(|a| a.0.to_vec()).collect();
-        self.reseal_where(
-            move |p| p.kind == lock_part::AUDIENCE && parts.contains(&p.id),
-            move |o| {
-                for id in &ids {
-                    let k = o.rng.array();
-                    o.audience_mut(*id)?.key = Bytes(k);
-                }
-                Ok(())
-            },
-            false,
-        )?;
-        Ok(())
+        self.all_or_nothing(|o| {
+            o.reseal_where(
+                move |p| p.kind == lock_part::AUDIENCE && parts.contains(&p.id),
+                move |o| {
+                    for id in &ids {
+                        let k = o.rng.array();
+                        o.audience_mut(*id)?.key = Bytes(k);
+                    }
+                    Ok(())
+                },
+                false,
+            )?;
+            Ok(())
+        })
     }
 
     /// Revokes a reader entirely: raises their epoch, deletes their delivery,
@@ -1016,6 +1047,10 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// replaces every audience key they held that this holder controls. They
     /// are dropped from imported audiences, whose keys stay as they are.
     pub fn revoke(&mut self, reader: &ReaderId) -> Result<()> {
+        self.all_or_nothing(|o| o.revoke_steps(reader))
+    }
+
+    fn revoke_steps(&mut self, reader: &ReaderId) -> Result<()> {
         let held: Vec<AudienceId> = self
             .keyring
             .audiences
@@ -1113,6 +1148,10 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// match was their only tie to this holder (they hold no grant), they
     /// can be delivered nothing more, and they leave every audience.
     pub fn end_match(&mut self, other_root: &Identity, audiences: &[AudienceId]) -> Result<()> {
+        self.all_or_nothing(|o| o.end_match_steps(other_root, audiences))
+    }
+
+    fn end_match_steps(&mut self, other_root: &Identity, audiences: &[AudienceId]) -> Result<()> {
         let Some(pk) = self.outgoing_matched_key(other_root) else {
             return Ok(());
         };
