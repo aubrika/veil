@@ -1,7 +1,7 @@
 //! # veil-client
 //!
 //! Owner and reader flows for Veil over any host that stores and serves
-//! atproto records. **Unreviewed reference implementation.**
+//! atproto records.
 //!
 //! - [`host`]: the interface a host must offer, and nothing more.
 //! - [`xrpc`]: a host reached over atproto XRPC.
@@ -15,5 +15,5 @@ pub mod reader;
 pub mod xrpc;
 
 pub use error::{ClientError, Result};
-pub use owner::{AudienceId, KeyRef, KeyringStore, Owner, ReaderKey};
+pub use owner::{AudienceId, KeyRef, KeyringStore, OwnRecord, Owner, ReaderKey};
 pub use reader::{open_veil, Me, OpenOptions, Opened, OpenedRecord, Target};

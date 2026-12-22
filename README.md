@@ -4,11 +4,6 @@ Veil is a record format and client library that turns an atproto repository
 into storage only chosen readers can open. This is the **reference build of the
 21 December 2026 specification**, in Rust.
 
-> **Unreviewed.** The specification requires a security review of keys, grants,
-> sealing and the head before they are built for use. This build exists so that
-> review has code and test vectors to work from. Do not use it to protect real
-> data.
-
 ## Layout
 
 What a client needs:
@@ -17,7 +12,7 @@ What a client needs:
 |---|---|
 | `crates/veil-core` | Record formats and cryptography for suite 1 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384). No I/O |
 | `crates/veil-client` | Owner and reader flows over any host, and an XRPC host for any PDS |
-| `lexicons/dev/example` | The seven record lexicons, under the placeholder namespace `dev.example` |
+| `lexicons` | The seven record lexicons, under the placeholder namespace `dev.example` |
 | `docs/FORMATS.md` | Byte-level encodings |
 
 Testing and verification, under `tests/`:

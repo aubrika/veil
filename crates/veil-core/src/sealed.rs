@@ -66,13 +66,22 @@ pub fn open_content(lock: &[u8; 32], pos: &Position, sealed: &SealedBox) -> Resu
     unpad(&sealed.open(pos.suite, lock, &pos.with_part(Part::Record).aad())?)
 }
 
-/// Seals blob number `index` of a record. Returns the bytes to upload and the
-/// salt and commitment to store beside the reference.
-pub fn seal_blob(lock: &[u8; 32], pos: &Position, index: u32, content: &[u8], rng: &mut impl Rng) -> Result<(Vec<u8>, [u8; 32], [u8; 32])> {
+/// A sealed blob, before upload.
+pub struct SealedBlob {
+    /// The bytes to upload.
+    pub ciphertext: Vec<u8>,
+    /// Stored beside the blob's reference, in [`SealedBlobRef`].
+    pub salt: [u8; SALT_LEN],
+    /// Stored beside the blob's reference, in [`SealedBlobRef`].
+    pub commitment: [u8; COMMITMENT_LEN],
+}
+
+/// Seals blob number `index` of a record.
+pub fn seal_blob(lock: &[u8; 32], pos: &Position, index: u32, content: &[u8], rng: &mut impl Rng) -> Result<SealedBlob> {
     let size = size_class(&BLOB_SIZES, content.len())?;
     let pt = pad(content, size - TAG_LEN)?;
     let b = SealedBox::seal(pos.suite, lock, &pos.with_part(Part::Blob(index)).aad(), &pt, rng);
-    Ok((b.ciphertext, b.salt, b.commitment))
+    Ok(SealedBlob { ciphertext: b.ciphertext, salt: b.salt, commitment: b.commitment })
 }
 
 /// Opens blob number `index`, given its reference and the downloaded bytes.
@@ -107,8 +116,17 @@ pub fn seal_slots(
         .collect()
 }
 
-/// Opens whichever slots any of `locks` opens. Returns (slot index, lock index, content).
-pub fn open_slots(pos: &Position, slots: &[Vec<u8>], locks: &[[u8; 32]]) -> Vec<(usize, usize, Zeroizing<Vec<u8>>)> {
+/// A nested slot that one of the given locks opened.
+pub struct OpenedSlot {
+    /// The slot's index in the record.
+    pub slot: usize,
+    /// The index, in the `locks` passed to [`open_slots`], of the lock that opened it.
+    pub lock: usize,
+    pub content: Zeroizing<Vec<u8>>,
+}
+
+/// Opens whichever slots any of `locks` opens.
+pub fn open_slots(pos: &Position, slots: &[Vec<u8>], locks: &[[u8; 32]]) -> Vec<OpenedSlot> {
     let mut out = Vec::new();
     for (i, s) in slots.iter().enumerate() {
         // A slot that doesn't parse or that no lock matches is unused or not
@@ -118,7 +136,7 @@ pub fn open_slots(pos: &Position, slots: &[Vec<u8>], locks: &[[u8; 32]]) -> Vec<
         let aad = pos.with_part(Part::Slot(i as u32)).aad();
         let Ok(padded) = b.open(pos.suite, &locks[li], &aad) else { continue };
         let Ok(content) = unpad(&padded) else { continue };
-        out.push((i, li, content));
+        out.push(OpenedSlot { slot: i, lock: li, content });
     }
     out
 }

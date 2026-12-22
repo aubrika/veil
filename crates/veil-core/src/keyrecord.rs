@@ -43,8 +43,15 @@ pub struct VerifiedKey {
     pub verification_key: VerificationKey,
     pub encryption_key: EncryptionKey,
     pub seq: u64,
-    /// Successions followed from the pinned identity, in order (from, to).
-    pub successions: Vec<(Identity, Identity)>,
+    /// Successions followed from the pinned identity, in order.
+    pub successions: Vec<Succession>,
+}
+
+/// One signing-key succession: the holder of `from` signed over to `to`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Succession {
+    pub from: Identity,
+    pub to: Identity,
 }
 
 fn succession_message(suite: u8, next_vk: &[u8]) -> Vec<u8> {
@@ -142,7 +149,7 @@ impl KeyRecord {
             };
             let vk = VerificationKey::from_bytes(&p.verification_key)?;
             vk.verify(label::SIG_SUCCESSION, &succession_message(self.suite, next_vk), &p.signature)?;
-            successions.push((ids[i], ids[i + 1]));
+            successions.push(Succession { from: ids[i], to: ids[i + 1] });
         }
         Ok(VerifiedKey {
             identity: self.identity(),

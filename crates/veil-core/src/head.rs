@@ -16,16 +16,30 @@ use std::collections::BTreeMap;
 /// The list of every record in a Veil except the head, with each record's hash.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Index {
-    /// Record hashes, keyed by (collection, record key).
-    pub entries: BTreeMap<(String, String), [u8; HASH_LEN]>,
+    /// Record hashes, keyed by where each record is.
+    pub entries: BTreeMap<RecordPath, [u8; HASH_LEN]>,
+}
+
+/// Where a record is in a repository. Ordered by collection, then record
+/// key, which is the order the index lists records in.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RecordPath {
+    pub collection: String,
+    pub rkey: String,
+}
+
+impl RecordPath {
+    pub fn new(collection: &str, rkey: &str) -> Self {
+        RecordPath { collection: collection.to_string(), rkey: rkey.to_string() }
+    }
 }
 
 impl Index {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::tagged("veil/index/v1");
         w.u32(self.entries.len() as u32);
-        for ((collection, rkey), hash) in &self.entries {
-            w.str(collection).str(rkey).raw(hash);
+        for (path, hash) in &self.entries {
+            w.str(&path.collection).str(&path.rkey).raw(hash);
         }
         w.finish()
     }
@@ -38,13 +52,11 @@ impl Index {
         let n = r.u32()?;
         let mut entries = BTreeMap::new();
         for _ in 0..n {
-            let collection = r.string()?;
-            let rkey = r.string()?;
-            let key = (collection, rkey);
-            if entries.last_key_value().is_some_and(|(last, _)| last >= &key) {
+            let path = RecordPath { collection: r.string()?, rkey: r.string()? };
+            if entries.last_key_value().is_some_and(|(last, _)| last >= &path) {
                 return Err(Error::Malformed("index order"));
             }
-            entries.insert(key, r.array()?);
+            entries.insert(path, r.array()?);
         }
         r.end()?;
         Ok(Index { entries })
@@ -55,20 +67,20 @@ impl Index {
     }
 
     pub fn put(&mut self, collection: &str, rkey: &str, record_hash: [u8; HASH_LEN]) {
-        self.entries.insert((collection.to_string(), rkey.to_string()), record_hash);
+        self.entries.insert(RecordPath::new(collection, rkey), record_hash);
     }
 
     pub fn remove(&mut self, collection: &str, rkey: &str) {
-        self.entries.remove(&(collection.to_string(), rkey.to_string()));
+        self.entries.remove(&RecordPath::new(collection, rkey));
     }
 
     pub fn get(&self, collection: &str, rkey: &str) -> Option<&[u8; HASH_LEN]> {
-        self.entries.get(&(collection.to_string(), rkey.to_string()))
+        self.entries.get(&RecordPath::new(collection, rkey))
     }
 
     /// Record keys listed in `collection`.
     pub fn rkeys<'a>(&'a self, collection: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.entries.keys().filter(move |(c, _)| c == collection).map(|(_, r)| r.as_str())
+        self.entries.keys().filter(move |path| path.collection == collection).map(|path| path.rkey.as_str())
     }
 }
 

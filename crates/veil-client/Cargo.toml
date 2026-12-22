@@ -1,6 +1,6 @@
 [package]
 name = "veil-client"
-description = "Veil client: owner and reader flows over any atproto host. Unreviewed reference implementation."
+description = "Veil client: owner and reader flows over any atproto host."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

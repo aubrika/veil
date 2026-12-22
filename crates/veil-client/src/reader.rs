@@ -98,8 +98,8 @@ pub struct Opened {
     pub counter: u64,
     /// The head counter is the same as on the last visit.
     pub unchanged: bool,
-    /// The successions the key record showed, as (from, to) pairs.
-    pub successions: Vec<(Identity, Identity)>,
+    /// The successions the key record showed.
+    pub successions: Vec<veil_core::keyrecord::Succession>,
     /// Whether this owner has given this reader any visibility (steps 3–4).
     pub has_pair_key: bool,
     /// How many audience keys this reader's deliveries carried.
@@ -248,8 +248,8 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
     let pinned = entry.unwrap_or(expected);
     if let Some(known) = keyring.veil(&pinned) {
         // Two different successors of one identity: stop and warn.
-        for (from, to) in &checked.successions {
-            if known.successions.iter().any(|s| s.from.0 == from.0 && s.to.0 != to.0) {
+        for new in &checked.successions {
+            if known.successions.iter().any(|s| s.from.0 == new.from.0 && s.to.0 != new.to.0) {
                 return Err(veil_core::Error::SuccessionConflict.into());
             }
         }
@@ -276,9 +276,9 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
     {
         let e = keyring.veil_mut(&pinned);
         e.identity = Bytes(checked.identity.0);
-        for (from, to) in &checked.successions {
-            if !e.successions.iter().any(|s| s.from.0 == from.0) {
-                e.successions.push(Succession { from: Bytes(from.0), to: Bytes(to.0) });
+        for new in &checked.successions {
+            if !e.successions.iter().any(|s| s.from.0 == new.from.0) {
+                e.successions.push(Succession { from: Bytes(new.from.0), to: Bytes(new.to.0) });
             }
         }
         e.verified = verified;
@@ -350,9 +350,9 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
                 continue;
             };
             opened_with_granted |= !p.matched;
-            for (kind, key) in delivery.keys {
-                if !keys.iter().any(|k| k.key.0 == key) {
-                    keys.push(DeliveredKey { kind, key: Bytes(key) });
+            for entry in delivery.keys {
+                if !keys.iter().any(|k| k.key.0 == entry.key) {
+                    keys.push(DeliveredKey { kind: entry.kind, key: Bytes(entry.key) });
                 }
             }
         }
@@ -399,15 +399,16 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
     let coll = nsid::sealed();
     for (rkey, rec) in sealed {
         let Record::Sealed(s) = rec else { continue };
-        let Some((key_indices, lock)) = locks.iter().find(|(_, lock)| s.sealed.matches(s.suite, lock)) else {
+        let Some(candidate) = locks.iter().find(|c| s.sealed.matches(s.suite, &c.lock)) else {
             continue;
         };
+        let lock = &candidate.lock;
         let pos = Position { suite: s.suite, author: &root, collection: &coll, rkey: &rkey, part: Part::Record };
         if let Ok(content) = open_content(lock, &pos, &s.sealed) {
             opened.records.push(OpenedRecord {
                 rkey,
                 content,
-                lock_keys: key_indices.iter().map(|&i| candidates[i].source.clone()).collect(),
+                lock_keys: candidate.key_indices.iter().map(|&i| candidates[i].source.clone()).collect(),
                 blobs: s.blobs,
                 lock: lock.clone(),
             });

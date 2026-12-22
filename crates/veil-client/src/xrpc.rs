@@ -206,10 +206,14 @@ impl Repo for XrpcRepo {
 
     fn latest_commit(&self) -> Result<Option<String>> {
         let (status, body) = self.host.get_json("com.atproto.sync.getLatestCommit", &[("did", &self.did)], None)?;
-        match status {
-            200 => Ok(body["cid"].as_str().map(String::from)),
-            _ => Ok(None),
+        // A repository on a PDS always has a commit, so any failure here is an
+        // error. Reporting it as "no commit" would make the next write go out
+        // without `swapCommit`, and a second writer would go undetected.
+        if status != 200 {
+            return Err(ClientError::Host(format!("getLatestCommit {status}: {body}")));
         }
+        let cid = body["cid"].as_str().ok_or_else(|| host_error(format!("getLatestCommit returned no cid: {body}")))?;
+        Ok(Some(cid.to_string()))
     }
 
     fn apply_writes(&self, writes: &[Write], swap_commit: Option<&str>) -> Result<()> {

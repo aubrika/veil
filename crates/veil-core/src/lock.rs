@@ -34,10 +34,17 @@ pub fn lock(suite: u8, keys: &[&Key]) -> Result<Zeroizing<Key>> {
     Ok(Zeroizing::new(hkdf32(None, &ikm, &info)))
 }
 
+/// A lock that some subset of a reader's keys could have built.
+pub struct CandidateLock {
+    /// Indices into the `keys` passed to [`candidate_locks`] of the keys
+    /// this lock was built from.
+    pub key_indices: Vec<usize>,
+    pub lock: Zeroizing<Key>,
+}
+
 /// Every lock buildable from `keys`: all subsets of size 1 to 3. For n keys
-/// that is n + C(n,2) + C(n,3); 5,488 for n = 32. Each entry lists the indices
-/// of the keys it was built from.
-pub fn candidate_locks(suite: u8, keys: &[Key]) -> Vec<(Vec<usize>, Zeroizing<Key>)> {
+/// that is n + C(n,2) + C(n,3); 5,488 for n = 32.
+pub fn candidate_locks(suite: u8, keys: &[Key]) -> Vec<CandidateLock> {
     let n = keys.len();
     let mut out = Vec::new();
     for i in 0..n {
@@ -54,9 +61,9 @@ pub fn candidate_locks(suite: u8, keys: &[Key]) -> Vec<(Vec<usize>, Zeroizing<Ke
 
 /// Adds the lock built from `keys[idx]` to `out`. A subset containing two
 /// equal keys has no lock, so it is skipped.
-fn push(out: &mut Vec<(Vec<usize>, Zeroizing<Key>)>, suite: u8, keys: &[Key], idx: Vec<usize>) {
+fn push(out: &mut Vec<CandidateLock>, suite: u8, keys: &[Key], idx: Vec<usize>) {
     let refs: Vec<&Key> = idx.iter().map(|&i| &keys[i]).collect();
     if let Ok(l) = lock(suite, &refs) {
-        out.push((idx, l));
+        out.push(CandidateLock { key_indices: idx, lock: l });
     }
 }

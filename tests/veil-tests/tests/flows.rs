@@ -6,6 +6,7 @@ use veil_client::reader::{check_link, fetch_reader_key, LinkStatus, LockKey};
 use veil_client::*;
 use veil_core::delivery::kind;
 use veil_core::keyring::{KdfParams, Keyring};
+use veil_core::keyrecord::Succession;
 use veil_core::keys::DecryptionKey;
 use veil_core::{nsid, Address, OsRng};
 use veil_tests::TestRng;
@@ -292,7 +293,7 @@ fn succession_and_key_rotation() {
     assert_eq!(a.root(), old_id);
     let o = open(&host, &mut b, Target::Pinned(old_id)).unwrap();
     assert_eq!(o.identity, a.identity());
-    assert_eq!(o.successions, vec![(old_id, a.identity())]);
+    assert_eq!(o.successions, vec![Succession { from: old_id, to: a.identity() }]);
     assert_eq!(contents(&o), ["hello"], "no rewrite needed after succession");
 
     // Someone who stole the old key signs a second successor.
@@ -476,4 +477,23 @@ fn deterministic_rng_is_test_only_but_works() {
     let a = Owner::create(host.create_repo("did:plc:t"), TestRng::new(b"x"), KeyringStore::Elsewhere).unwrap();
     let b = Owner::create(MemoryHost::new().create_repo("did:plc:t"), TestRng::new(b"x"), KeyringStore::Elsewhere).unwrap();
     assert_eq!(a.identity(), b.identity());
+}
+
+#[test]
+fn a_corrupt_catalog_entry_is_an_error() {
+    let host = MemoryHost::new();
+    let mut a = veil(&host, "did:plc:a");
+    let circle = a.create_audience(kind::CIRCLE, "friends");
+    let rkey = a.publish(&[KeyRef::Audience(circle)], b"hello", &[]).unwrap();
+    a.commit().unwrap();
+    assert_eq!(a.catalog_lock(&rkey).unwrap(), Some(vec![KeyRef::Audience(circle)]));
+    assert_eq!(a.catalog_lock("no-such-record").unwrap(), None);
+
+    // Load the same Veil with a keyring whose catalog entry names a kind of
+    // key that doesn't exist.
+    let mut corrupt = a.keyring().clone();
+    let entry = corrupt.catalog.iter_mut().find(|c| c.rkey == rkey).unwrap();
+    entry.lock[0].kind = 99;
+    let a2 = Owner::load(host.repo("did:plc:a"), OsRng, corrupt, KeyringStore::Elsewhere).unwrap();
+    assert!(a2.catalog_lock(&rkey).is_err());
 }
