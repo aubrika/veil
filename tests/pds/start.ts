@@ -1,6 +1,6 @@
 // Starts a local PLC directory and the reference PDS, prints their URLs as
 // one JSON line, and runs until killed. Used by the Veil integration test:
-//   VEIL_PDS_URL=<pds> cargo test -p veil-client --test pds -- --ignored
+//   VEIL_PDS_URL=<pds> cargo test -p veil-tests --test pds -- --ignored
 import { TestNetworkNoAppView } from '@atproto/dev-env';
 
 const network = await TestNetworkNoAppView.create({});

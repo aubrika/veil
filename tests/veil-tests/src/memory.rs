@@ -3,8 +3,8 @@
 //! told to misbehave: withhold a record, serve an old snapshot, or alter a
 //! record. Veil's guarantees must hold against all three.
 
-use crate::host::{Host, Repo, Write, MAX_JSON_BODY, MAX_WRITES_PER_COMMIT};
-use crate::{ClientError, Result};
+use veil_client::host::{Host, Repo, Write, MAX_JSON_BODY, MAX_WRITES_PER_COMMIT};
+use veil_client::{ClientError, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};

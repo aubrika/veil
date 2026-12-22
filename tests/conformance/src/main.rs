@@ -1,11 +1,11 @@
 //! Veil suite 1 test vectors.
 //!
-//!   veil-conformance generate conformance/vectors/suite1.json
-//!   veil-conformance check    conformance/vectors/suite1.json
+//!   veil-conformance generate tests/vectors/suite1.json
+//!   veil-conformance check    tests/vectors/suite1.json
 //!
 //! Deterministic operations are checked by recomputing them. Randomized ones
 //! (HPKE encapsulation) are checked by opening the stored output. A second
-//! implementation runs the same checks; `conformance/ts` is one.
+//! implementation runs the same checks; `tests/conformance-ts` is one.
 
 use serde_json::{json, Value};
 use veil_core::address::Address;
@@ -22,6 +22,7 @@ use veil_core::seal::{Part, Position, SealedBox};
 use veil_core::sealed::{open_content, seal_content, SealedRecord};
 use veil_core::suite::SUITE_1;
 use veil_core::*;
+use veil_tests::TestRng;
 
 /// The locator used wherever a vector needs one.
 const LOCATOR: &str = "did:plc:ewvi7nxzyoun6zhxrhs64oiz";
@@ -590,7 +591,7 @@ fn main() {
 mod tests {
     #[test]
     fn committed_vectors_pass() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/vectors/suite1.json");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../vectors/suite1.json");
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let c = super::check(&v);
         assert!(c.failed.is_empty(), "{:?}", c.failed);

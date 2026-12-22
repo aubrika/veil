@@ -1,5 +1,4 @@
-//! Collection names. The lexicon namespace is the specification's one open
-//! decision; it lives here and nowhere else.
+//! Collection names. The lexicon namespace is set here and nowhere else.
 
 /// Placeholder namespace until the domain is chosen. Change this one constant.
 pub const NAMESPACE: &str = "dev.example";

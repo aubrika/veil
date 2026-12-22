@@ -1,0 +1,18 @@
+[package]
+name = "veil-tests"
+description = "Test helpers and integration tests for Veil. Not needed to use Veil."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+veil-core.workspace = true
+veil-client.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+data-encoding.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+zeroize.workspace = true

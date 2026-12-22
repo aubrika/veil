@@ -1,13 +1,14 @@
 //! End-to-end flows on the in-memory host, including a hostile host.
 
 use veil_client::host::Repo;
-use veil_client::memory::{MemoryHost, MemoryRepo};
+use veil_tests::memory::{MemoryHost, MemoryRepo};
 use veil_client::reader::{check_link, fetch_reader_key, LinkStatus, LockKey};
 use veil_client::*;
 use veil_core::delivery::kind;
 use veil_core::keyring::{KdfParams, Keyring};
 use veil_core::keys::DecryptionKey;
-use veil_core::{nsid, Address, OsRng, TestRng};
+use veil_core::{nsid, Address, OsRng};
+use veil_tests::TestRng;
 
 type TestOwner = Owner<MemoryRepo, OsRng>;
 

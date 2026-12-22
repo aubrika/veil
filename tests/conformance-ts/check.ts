@@ -12,7 +12,7 @@ import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
 import * as H from 'hpke';
 import * as N from '@panva/hpke-noble';
 
-// ---- the vector file, as conformance/vectors/suite1.json lays it out
+// ---- the vector file, as tests/vectors/suite1.json lays it out
 type Hex = string;
 // Bytes as atproto JSON carries them: base64 under `$bytes`.
 interface JsonBytes { $bytes: string }

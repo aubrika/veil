@@ -5,8 +5,8 @@
 //! keyring is never hashed or signed, so no canonical form is needed),
 //! length-prefixed and zero-padded so the ciphertext is a multiple of 64 KiB. It is sealed
 //! under the keyring key with a fresh salt on every write. The keyring key is
-//! derived from a recovery passphrase with Argon2id; that choice is the
-//! security reviewer's to confirm, so the parameters travel in the record.
+//! derived from a recovery passphrase with Argon2id. The Argon2id parameters
+//! are stored in the record, so they can change without a format change.
 
 use crate::seal::{pad, unpad, Part, Position, SealedBox, LENGTH_PREFIX_LEN};
 use crate::suite::*;
