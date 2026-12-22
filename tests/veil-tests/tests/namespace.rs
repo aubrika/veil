@@ -5,13 +5,13 @@
 //! Veil in another one, beside a reader whose own Veil is in the placeholder,
 //! and check that a Veil cannot be moved or read across namespaces.
 
-use veil_client::host::{Repo, Write};
-use veil_client::reader::{LinkStatus, check_link, fetch_reader_key};
-use veil_client::*;
-use veil_core::delivery::{Delivery, KeyEntry, kind};
-use veil_core::keyring::{KdfParams, Keyring, KeyringRecord};
-use veil_core::record::Record;
-use veil_core::{Address, Error, Identity, Namespace, OsRng, SUITE};
+use veil_pds_client::host::{Repo, Write};
+use veil_pds_client::reader::{LinkStatus, check_link, fetch_reader_key};
+use veil_pds_client::*;
+use veil_pds_core::delivery::{Delivery, KeyEntry, kind};
+use veil_pds_core::keyring::{KdfParams, Keyring, KeyringRecord};
+use veil_pds_core::record::Record;
+use veil_pds_core::{Address, Error, Identity, Namespace, OsRng, SUITE};
 use veil_tests::memory::{MemoryHost, MemoryRepo};
 use veil_tests::ns;
 

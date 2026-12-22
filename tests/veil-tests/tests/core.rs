@@ -1,16 +1,16 @@
-use veil_core::delivery::{Delivery, KeyEntry, kind};
-use veil_core::grant::{GrantPage, open_entry, seal_entry};
-use veil_core::head::{Head, Index};
-use veil_core::keyrecord::{KeyRecord, Succession};
-use veil_core::keyring::{Audience, Bytes, KdfParams, Keyring, KeyringRecord, Member, OwnKeys, Tie};
-use veil_core::keys::{DecryptionKey, SigningKey};
-use veil_core::lock::{candidate_locks, lock};
-use veil_core::pair::{granted_pair_key, matched_pair_key};
-use veil_core::record::Record;
-use veil_core::seal::{Part, Position, SealedBox};
-use veil_core::sealed::*;
-use veil_core::suite::*;
-use veil_core::*;
+use veil_pds_core::delivery::{Delivery, KeyEntry, kind};
+use veil_pds_core::grant::{GrantPage, open_entry, seal_entry};
+use veil_pds_core::head::{Head, Index};
+use veil_pds_core::keyrecord::{KeyRecord, Succession};
+use veil_pds_core::keyring::{Audience, Bytes, KdfParams, Keyring, KeyringRecord, Member, OwnKeys, Tie};
+use veil_pds_core::keys::{DecryptionKey, SigningKey};
+use veil_pds_core::lock::{candidate_locks, lock};
+use veil_pds_core::pair::{granted_pair_key, matched_pair_key};
+use veil_pds_core::record::Record;
+use veil_pds_core::seal::{Part, Position, SealedBox};
+use veil_pds_core::sealed::*;
+use veil_pds_core::suite::*;
+use veil_pds_core::*;
 use veil_tests::{TestRng, ns, nsid};
 
 fn rng(tag: &str) -> TestRng {
@@ -224,9 +224,9 @@ fn keyring_round_trip() {
     let mut kr = Keyring::new();
     kr.counter = 3;
     kr.own = Some(OwnKeys {
-        signing_seed: veil_core::keyring::Bytes(*sk.seed()),
+        signing_seed: veil_pds_core::keyring::Bytes(*sk.seed()),
         decryption_seed: vec![1; 64],
-        pair_root: veil_core::keyring::Bytes([2; 32]),
+        pair_root: veil_pds_core::keyring::Bytes([2; 32]),
         key_seq: 0,
         head_counter: 1,
         locator: "did:plc:x".into(),
@@ -321,7 +321,7 @@ fn json_round_trip_all_records() {
             commitment: [5; 32],
         }],
     });
-    let link = Record::Link(veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:z".into() });
+    let link = Record::Link(veil_pds_core::link::LinkRecord::Acknowledgement { account: "did:plc:z".into() });
     for rec in [key, head, grant, delivery, sealed, link] {
         let j = rec.to_json(&ns());
         let s = serde_json::to_string(&j).unwrap();

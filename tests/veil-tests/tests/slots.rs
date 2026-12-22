@@ -5,20 +5,20 @@
 //! a single reader, one that takes both the circle key and a reader's pair
 //! key, and one unused.
 
-use veil_client::host::Host;
-use veil_client::reader::fetch_reader_key;
-use veil_client::*;
-use veil_core::delivery::{Delivery, kind};
-use veil_core::keyring::KdfParams;
-use veil_core::lock::lock;
-use veil_core::pair::matched_pair_key;
-use veil_core::record::Record;
-use veil_core::seal::{Part, Position};
-use veil_core::sealed::{
+use veil_pds_client::host::Host;
+use veil_pds_client::reader::fetch_reader_key;
+use veil_pds_client::*;
+use veil_pds_core::delivery::{Delivery, kind};
+use veil_pds_core::keyring::KdfParams;
+use veil_pds_core::lock::lock;
+use veil_pds_core::pair::matched_pair_key;
+use veil_pds_core::record::Record;
+use veil_pds_core::seal::{Part, Position};
+use veil_pds_core::sealed::{
     Content, MAX_SLOTS, RECORD_SIZES, SLOT_SIZES, open_content, open_record, open_slot, open_slotted, seal_content,
     seal_slotted, slot_len,
 };
-use veil_core::{Error, Identity, OsRng, ReaderId, SUITE};
+use veil_pds_core::{Error, Identity, OsRng, ReaderId, SUITE};
 use veil_tests::memory::{MemoryHost, MemoryRepo};
 use veil_tests::{ns, nsid};
 

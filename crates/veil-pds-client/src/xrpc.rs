@@ -1,11 +1,11 @@
-//! A host reached over atproto XRPC: any unmodified PDS.
+//! A host reached over atproto XRPC: any unmodified PDS host.
 
 use crate::host::{Host, Repo, Write};
 use crate::{ClientError, Result};
 use serde_json::{Value, json};
-use veil_core::sealed::BlobRef;
+use veil_pds_core::sealed::BlobRef;
 
-/// Read access to the repositories on one PDS.
+/// Read access to the repositories on one PDS host.
 pub struct XrpcHost {
     base: String,
     agent: ureq::Agent,
@@ -19,7 +19,7 @@ fn host_error(e: impl std::fmt::Display) -> ClientError {
 }
 
 impl XrpcHost {
-    /// Returns a host for the PDS at `base_url`. Nothing is sent until the
+    /// Returns a connection to the PDS host at `base_url`. Nothing is sent until the
     /// first request.
     pub fn new(base_url: &str) -> Self {
         let agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
@@ -94,7 +94,7 @@ fn session(host: XrpcHost, resp: &Value) -> Result<XrpcRepo> {
 }
 
 /// A handle made of random characters under the host's domain.
-pub fn random_handle(rng: &mut impl veil_core::Rng, domain: &str) -> String {
+pub fn random_handle(rng: &mut impl veil_pds_core::Rng, domain: &str) -> String {
     let b: [u8; 10] = rng.array();
     format!("v{}.{}", data_encoding::BASE32_NOPAD.encode(&b).to_ascii_lowercase(), domain.trim_start_matches('.'))
 }
@@ -159,7 +159,7 @@ impl Host for XrpcHost {
     }
 }
 
-/// Write access to one repository on a PDS, signed in as its account.
+/// Write access to one repository on a PDS host, signed in as its account.
 pub struct XrpcRepo {
     host: XrpcHost,
     did: String,
@@ -206,7 +206,7 @@ impl Repo for XrpcRepo {
 
     fn latest_commit(&self) -> Result<Option<String>> {
         let (status, body) = self.host.get_json("com.atproto.sync.getLatestCommit", &[("did", &self.did)], None)?;
-        // A repository on a PDS always has a commit, so any failure here is an
+        // A repository on a PDS host always has a commit, so any failure here is an
         // error. Reporting it as "no commit" would make the next write go out
         // without `swapCommit`, and a second writer would go undetected.
         if status != 200 {

@@ -1,5 +1,5 @@
 use sha2::{Digest, Sha384};
-use veil_core::Rng;
+use veil_pds_core::Rng;
 
 /// A deterministic generator for tests and test vectors only:
 /// block i = SHA-384(seed || i as u64 big-endian). Not for real keys.

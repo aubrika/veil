@@ -4,7 +4,7 @@
 //!
 //! - `cargo test`: one suite. The rule that keeps algorithms in `suite/`, and
 //!   what happens to a suite byte this build does not have.
-//! - `cargo test -p veil-tests --features swap-read --test swap`: veil-core's
+//! - `cargo test -p veil-tests --features swap-read --test swap`: veil-pds-core's
 //!   test-only second suite is compiled in beside suite 1, and one build
 //!   reads both.
 //! - `cargo test -p veil-tests --features swap --test swap --test flows
@@ -12,13 +12,13 @@
 //!   on it unchanged.
 
 use std::path::Path;
-use veil_client::reader::fetch_reader_key;
-use veil_client::*;
-use veil_core::delivery::kind;
-use veil_core::kdf::{format_hash, label};
-use veil_core::keyring::KdfParams;
-use veil_core::record::Record;
-use veil_core::{Address, Error, OsRng, SUITE, SuiteId};
+use veil_pds_client::reader::fetch_reader_key;
+use veil_pds_client::*;
+use veil_pds_core::delivery::kind;
+use veil_pds_core::kdf::{format_hash, label};
+use veil_pds_core::keyring::KdfParams;
+use veil_pds_core::record::Record;
+use veil_pds_core::{Address, Error, OsRng, SUITE, SuiteId};
 use veil_tests::memory::{MemoryHost, MemoryRepo};
 use veil_tests::{ns, nsid};
 
@@ -97,7 +97,7 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 /// The fusebox only works as the one place to change an algorithm if no other
 /// file names one. This reads the two crates' sources and fails on any path
-/// into an algorithm crate outside `veil-core/src/suite/`.
+/// into an algorithm crate outside `veil-pds-core/src/suite/`.
 #[test]
 fn no_algorithm_crate_is_used_outside_the_suite_directory() {
     assert_eq!(algorithm_crate_in("use sha2::{Digest, Sha384};"), Some("sha2"));
@@ -106,7 +106,7 @@ fn no_algorithm_crate_is_used_outside_the_suite_directory() {
     assert_eq!(algorithm_crate_in("use crate::suite::backends::password::argon2id;"), None);
 
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
-    let suite_dir = crates.join("veil-core/src/suite");
+    let suite_dir = crates.join("veil-pds-core/src/suite");
     let mut files = Vec::new();
     rust_files(&crates, &mut files);
     assert!(files.len() > 20, "found only {} source files under {}", files.len(), crates.display());
@@ -121,10 +121,10 @@ fn no_algorithm_crate_is_used_outside_the_suite_directory() {
     assert!(found.is_empty(), "algorithm crates used outside suite/:\n{}", found.join("\n"));
 
     // The client does not depend on one either.
-    let manifest = std::fs::read_to_string(crates.join("veil-client/Cargo.toml")).unwrap();
+    let manifest = std::fs::read_to_string(crates.join("veil-pds-client/Cargo.toml")).unwrap();
     for name in ALGORITHM_CRATES {
         let package = name.replace('_', "-");
-        assert!(!manifest.lines().any(|l| l.starts_with(&package)), "veil-client depends on {package}");
+        assert!(!manifest.lines().any(|l| l.starts_with(&package)), "veil-pds-client depends on {package}");
     }
 }
 
@@ -145,9 +145,9 @@ fn every_record_written_carries_the_active_suite() {
     assert_eq!(collections.into_iter().collect::<Vec<_>>(), expected);
     assert_eq!(a.keyring().suite, SUITE.byte());
     #[cfg(not(feature = "swap"))]
-    assert_eq!(SUITE, veil_core::SUITE_1);
+    assert_eq!(SUITE, veil_pds_core::SUITE_1);
     #[cfg(feature = "swap")]
-    assert!(SUITE.byte() >= veil_core::suite::FIRST_TEST_SUITE);
+    assert!(SUITE.byte() >= veil_pds_core::suite::FIRST_TEST_SUITE);
 }
 
 // --------------------------------------------- a suite this build lacks
@@ -229,18 +229,18 @@ fn an_identity_is_pinned_with_its_suite() {
 #[cfg(feature = "swap-read")]
 mod two_suites {
     use super::*;
-    use veil_client::host::{Host, Repo, Write};
-    use veil_core::delivery::{Delivery, KeyEntry};
-    use veil_core::head::{Head, Index};
-    use veil_core::keyrecord::{KeyRecord, Predecessor, Succession, succession_message};
-    use veil_core::keys::{DecryptionKey, SigningKey};
-    use veil_core::lock::lock;
-    use veil_core::pair::granted_pair_key;
-    use veil_core::seal::{Part, Position, SealedBox};
-    use veil_core::sealed::{SealedRecord, seal_content};
-    use veil_core::suite::fusebox::{Cnsa2, SwapTest};
-    use veil_core::suite::{AeadAlg, Suite};
-    use veil_core::{Identity, SUITE_1};
+    use veil_pds_client::host::{Host, Repo, Write};
+    use veil_pds_core::delivery::{Delivery, KeyEntry};
+    use veil_pds_core::head::{Head, Index};
+    use veil_pds_core::keyrecord::{KeyRecord, Predecessor, Succession, succession_message};
+    use veil_pds_core::keys::{DecryptionKey, SigningKey};
+    use veil_pds_core::lock::lock;
+    use veil_pds_core::pair::granted_pair_key;
+    use veil_pds_core::seal::{Part, Position, SealedBox};
+    use veil_pds_core::sealed::{SealedRecord, seal_content};
+    use veil_pds_core::suite::fusebox::{Cnsa2, SwapTest};
+    use veil_pds_core::suite::{AeadAlg, Suite};
+    use veil_pds_core::{Identity, SUITE_1};
 
     /// Returns the two suites this build has.
     fn suites() -> (SuiteId, SuiteId) {
@@ -255,7 +255,7 @@ mod two_suites {
         assert_ne!(<<Cnsa2 as Suite>::Aead as AeadAlg>::NONCE_LEN, <<SwapTest as Suite>::Aead as AeadAlg>::NONCE_LEN);
         let (one, two) = suites();
         assert_eq!(one, SUITE_1);
-        assert_ne!(veil_core::kdf::hash(one, &[b"x"]), veil_core::kdf::hash(two, &[b"x"]));
+        assert_ne!(veil_pds_core::kdf::hash(one, &[b"x"]), veil_pds_core::kdf::hash(two, &[b"x"]));
     }
 
     /// One build seals and opens under either suite, chosen by the suite
@@ -378,7 +378,7 @@ mod two_suites {
         let host = MemoryHost::new();
         let (a, mut b, _) = veil_with_a_reader(&host);
         let (sk, counter) = signer(&a);
-        let link = Record::Link(veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:x".into() });
+        let link = Record::Link(veil_pds_core::link::LinkRecord::Acknowledgement { account: "did:plc:x".into() });
         // The two test suites share a signature scheme, so the owner's own key
         // can stand in for a forger: it signs a head that is valid in every
         // way under the other suite.
@@ -388,7 +388,9 @@ mod two_suites {
                 let json = host.get_record("did:plc:a", &path.collection, &path.rkey).unwrap();
                 let record = match json {
                     Some(json) => Record::from_json(&ns(), &path.collection, &json).unwrap(),
-                    None => Record::Link(veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:x".into() }),
+                    None => {
+                        Record::Link(veil_pds_core::link::LinkRecord::Acknowledgement { account: "did:plc:x".into() })
+                    }
                 };
                 other_index.put(&path.collection, &path.rkey, record.hash(other));
             }

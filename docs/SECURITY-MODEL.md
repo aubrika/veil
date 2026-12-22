@@ -17,7 +17,7 @@ exposure would hurt someone.
 
 | Party | Trusted to | Not trusted to |
 |---|---|---|
-| The host (PDS) | Store and serve records, when it chooses to | Keep anything secret, serve the latest state, or serve anything at all |
+| The PDS host | Store and serve records, when it chooses to | Keep anything secret, serve the latest state, or serve anything at all |
 | The owner | Decide who reads what in their own Veil | Tell their readers the truth, or write well-formed records |
 | A reader | Keep the keys they are given | Forget what they have read |
 | The atproto account | Locate the Veil | Identify it. A Veil's identity is its own key |
@@ -40,7 +40,7 @@ does not hold the relevant keys:
 - **No going back, for a reader who has been here.** A reader refuses a head
   or key record older than the newest it has seen for that Veil.
 - **Taking over the atproto account is not taking over the Veil.** Whoever
-  controls the account or the PDS can delete or withhold the Veil. They
+  controls the account or the host can delete or withhold the Veil. They
   cannot read it or write to it.
 - **A removed reader is locked out of what comes after.** Removing a reader
   from an audience, revoking them or ending a match replaces the keys they
@@ -132,8 +132,8 @@ An owner can make a Veil slow to open by filling it with records.
 - Moving a Veil to another suite. The formats allow it: each key in a
   succession chain carries its own suite. Nothing makes such a succession.
 - A second family of algorithms, beside suite 1.
-- Resolving a handle or DID to a PDS. The caller gives the client a PDS
-  address.
+- Resolving a handle or DID to a PDS host. The caller gives the client the
+  host's address.
 - An asynchronous client. The XRPC client blocks.
 - WebAssembly. It has not been tried.
 - Managing group keys. A holder can add one they were given, and nothing

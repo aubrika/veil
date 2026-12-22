@@ -16,7 +16,7 @@ mod rng;
 pub use memory::MemoryHost;
 pub use rng::TestRng;
 
-use veil_core::Namespace;
+use veil_pds_core::Namespace;
 
 /// The namespace the tests write in: the placeholder.
 pub fn ns() -> Namespace {
@@ -26,7 +26,7 @@ pub fn ns() -> Namespace {
 /// The collection names of [`ns`].
 pub mod nsid {
     use super::ns;
-    pub use veil_core::nsid::SELF;
+    pub use veil_pds_core::nsid::SELF;
 
     pub fn key() -> String {
         ns().key()

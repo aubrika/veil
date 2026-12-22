@@ -28,6 +28,8 @@ predecessors written by 0.1.0 is refused.
 
 ### API
 
+- **The crates are renamed.** `veil-core` is `veil-pds-core` and
+  `veil-client` is `veil-pds-client`.
 - **The namespace is a value the caller gives.** A `Namespace` is passed to
   `Owner::create`, `load`, `load_stale` and `restore`, to
   `KeyringStore::from_repo`, `fetch_reader_key` and `check_link`, and set in
@@ -38,7 +40,7 @@ predecessors written by 0.1.0 is refused.
 - `KeyRecord::verify_against` takes the suite the pinned identity belongs
   to, and `VerifiedKey` reports the current suite.
 - `ClientError::SuiteChanged` is gone. The condition is
-  `veil_core::Error::SuiteMismatch`.
+  `veil_pds_core::Error::SuiteMismatch`.
 - `GrantPage::entry` returns `None`, and `set_entry` and `clear_entry` an
   error, for an entry the page does not have. They used to panic on a page
   of the wrong length.
@@ -58,7 +60,7 @@ predecessors written by 0.1.0 is refused.
 - `tests/veil-tests/tests/namespace.rs`: a Veil in a second namespace, and
   the ways a Veil cannot cross from one to another.
 - `tests/veil-tests/examples/tour.rs`: a runnable tour, in memory or against
-  a real PDS.
+  a real PDS host.
 - New vectors for addresses and for suites in key records.
 - `docs/DESIGN.md`, `docs/SECURITY-MODEL.md`, `SECURITY.md` and this file.
 - Licences: MPL-2.0 for code, CC BY-SA 4.0 for documents.

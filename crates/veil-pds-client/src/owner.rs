@@ -3,36 +3,36 @@
 //! Changes are staged, then [`Owner::commit`] writes them. Each commit uploads
 //! a new index and writes the changed records and a new signed head in one
 //! atomic repository write, so a reader never sees a record the head does not
-//! cover. A change too large for one write (the reference PDS allows 200
+//! cover. A change too large for one write (the reference PDS host allows 200
 //! writes and a 1 MB body) is split into several, each with its own head.
 
 use crate::host::{MAX_JSON_BODY, Repo, Write};
 use crate::{ClientError, Result};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use veil_core::address::{random_rkey, reader_id_of_bare_key, rkey_from_bytes};
-use veil_core::delivery::{DELIVERY_SLOTS, Delivery, KeyEntry};
-use veil_core::grant::{GrantPage, seal_entry};
-use veil_core::head::{Head, Index, RecordPath};
-use veil_core::kdf::{format_hash, label};
-use veil_core::keyrecord::{KeyRecord, VerifiedKey};
-use veil_core::keyring::{
+use veil_pds_core::address::{random_rkey, reader_id_of_bare_key, rkey_from_bytes};
+use veil_pds_core::delivery::{DELIVERY_SLOTS, Delivery, KeyEntry};
+use veil_pds_core::grant::{GrantPage, seal_entry};
+use veil_pds_core::head::{Head, Index, RecordPath};
+use veil_pds_core::kdf::{format_hash, label};
+use veil_pds_core::keyrecord::{KeyRecord, VerifiedKey};
+use veil_pds_core::keyring::{
     Audience, Bytes, CatalogEntry, CatalogSlots, KEYRING_STEP, KdfParams, Keyring, KeyringRecord, LockPart, Member,
     OwnKeys, PairKeyEntry, ReaderState, RecoveryKey, Tie, VeilEntry, lock_part,
 };
-use veil_core::keys::{DecryptionKey, EncryptionKey, SigningKey};
-use veil_core::link::{LinkRecord, PrivateAck, private_pointer};
-use veil_core::lock::lock;
-use veil_core::nsid;
-use veil_core::pair::{granted_pair_key, matched_pair_key};
-use veil_core::record::Record;
-use veil_core::seal::{Part, Position};
-use veil_core::sealed::{
+use veil_pds_core::keys::{DecryptionKey, EncryptionKey, SigningKey};
+use veil_pds_core::link::{LinkRecord, PrivateAck, private_pointer};
+use veil_pds_core::lock::lock;
+use veil_pds_core::nsid;
+use veil_pds_core::pair::{granted_pair_key, matched_pair_key};
+use veil_pds_core::record::Record;
+use veil_pds_core::seal::{Part, Position};
+use veil_pds_core::sealed::{
     SealedBlobRef, SealedRecord, open_blob, open_content, open_slot, open_slotted, seal_blob, seal_content,
     seal_slotted,
 };
-use veil_core::suite::{GRANT_ENTRIES_PER_PAGE, SUITE, TAG_LEN};
-use veil_core::{Address, Identity, Namespace, ReaderId, Rng, SuiteId};
+use veil_pds_core::suite::{GRANT_ENTRIES_PER_PAGE, SUITE, TAG_LEN};
+use veil_pds_core::{Address, Identity, Namespace, ReaderId, Rng, SuiteId};
 use zeroize::Zeroizing;
 
 /// The random identifier of an audience in this holder's keyring. It never
@@ -198,9 +198,9 @@ pub struct Slot<'a> {
 /// has.
 #[derive(Clone, Copy, Debug)]
 pub struct Slots<'a> {
-    /// The ciphertext length of every slot: one of `veil_core::sealed::SLOT_SIZES`.
+    /// The ciphertext length of every slot: one of `veil_pds_core::sealed::SLOT_SIZES`.
     pub size: usize,
-    /// One entry per slot, at most `veil_core::sealed::MAX_SLOTS`. `None` is
+    /// One entry per slot, at most `veil_pds_core::sealed::MAX_SLOTS`. `None` is
     /// an unused slot, written as random bytes.
     pub slots: &'a [Option<Slot<'a>>],
 }
@@ -278,7 +278,7 @@ pub struct Owner<R: Repo, G: Rng> {
     restore_pending: bool,
 }
 
-/// Most writes in one commit chunk. The reference PDS allows 200; the rest is
+/// Most writes in one commit chunk. The reference PDS host allows 200; the rest is
 /// left for the keyring and the head.
 const CHUNK_WRITES: usize = 180;
 /// Most JSON, in bytes, of the staged records in one commit chunk.
@@ -348,7 +348,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         let o = Self::assemble(ns, repo, rng, keyring, store, None)?;
         let (head, own) = (o.head_seen, o.own().head_counter);
         if head < own {
-            return Err(veil_core::Error::Rollback { got: head, seen: own }.into());
+            return Err(veil_pds_core::Error::Rollback { got: head, seen: own }.into());
         }
         if head > own {
             // A keyring stored in the Veil counts only if the signed head
@@ -697,7 +697,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             .ok_or_else(|| ClientError::NotFound(format!("{collection}/{rkey}")))?;
         let r = Record::from_json(&self.ns, collection, &v)?;
         if self.committed.get(collection, rkey) != Some(&r.hash(SUITE)) {
-            return Err(veil_core::Error::NotInIndex(format!("{collection}/{rkey}")).into());
+            return Err(veil_pds_core::Error::NotInIndex(format!("{collection}/{rkey}")).into());
         }
         Ok(r)
     }
@@ -903,7 +903,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// already stored for that group.
     pub fn add_group_key(&mut self, group: [u8; 16], key: [u8; 32]) {
         self.keyring.groups.retain(|g| g.group.0 != group);
-        self.keyring.groups.push(veil_core::keyring::GroupKey { group: Bytes(group), key: Bytes(key) });
+        self.keyring.groups.push(veil_pds_core::keyring::GroupKey { group: Bytes(group), key: Bytes(key) });
     }
 
     // -------------------------------------------------------------- readers
@@ -1563,7 +1563,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             match self.read(&rkey) {
                 Ok(opened) => read.push(Affected { rkey, lock, opened }),
                 Err(
-                    ClientError::Core(veil_core::Error::Decrypt | veil_core::Error::NotInIndex(_))
+                    ClientError::Core(veil_pds_core::Error::Decrypt | veil_pds_core::Error::NotInIndex(_))
                     | ClientError::NotFound(_),
                 ) if skip_unreadable => unreadable.push(rkey),
                 Err(e) => return Err(e),
@@ -1724,7 +1724,7 @@ fn covered_keyring_record(ns: &Namespace, repo: &impl Repo, index: &Index) -> Re
 pub(crate) fn require_listed(ns: &Namespace, suite: SuiteId, index: &Index, record: &Record, rkey: &str) -> Result<()> {
     let collection = record.collection(ns);
     if index.get(&collection, rkey) != Some(&record.hash(suite)) {
-        return Err(veil_core::Error::NotInIndex(format!("{collection}/{rkey}")).into());
+        return Err(veil_pds_core::Error::NotInIndex(format!("{collection}/{rkey}")).into());
     }
     Ok(())
 }

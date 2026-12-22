@@ -15,13 +15,15 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use veil_client::host::{Host, Repo};
-use veil_client::reader::fetch_reader_key;
-use veil_client::xrpc::{XrpcHost, random_handle};
-use veil_client::{KeyRef, KeyringStore, Namespace, OpenOptions, Opened, Owner, Slot, Slots, Target, Tie, open_veil};
-use veil_core::delivery::kind;
-use veil_core::keyring::{KdfParams, RecoveryKey};
-use veil_core::{Address, OsRng};
+use veil_pds_client::host::{Host, Repo};
+use veil_pds_client::reader::fetch_reader_key;
+use veil_pds_client::xrpc::{XrpcHost, random_handle};
+use veil_pds_client::{
+    KeyRef, KeyringStore, Namespace, OpenOptions, Opened, Owner, Slot, Slots, Target, Tie, open_veil,
+};
+use veil_pds_core::delivery::kind;
+use veil_pds_core::keyring::{KdfParams, RecoveryKey};
+use veil_pds_core::{Address, OsRng};
 use veil_tests::MemoryHost;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -60,8 +62,8 @@ fn texts(opened: &Opened) -> Vec<String> {
 /// device would get it.
 fn tour<H: Host, R: Repo>(
     host: &H,
-    account: impl Fn(&str) -> veil_client::Result<R>,
-    sign_in: impl Fn(&str) -> veil_client::Result<R>,
+    account: impl Fn(&str) -> veil_pds_client::Result<R>,
+    sign_in: impl Fn(&str) -> veil_pds_client::Result<R>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The namespace of the Veil's collections. Owner and readers use the same
     // one. The placeholder is right for a trial like this.

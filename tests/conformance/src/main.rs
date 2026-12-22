@@ -8,21 +8,21 @@
 //! implementation runs the same checks; `tests/conformance-ts` is one.
 
 use serde_json::{Value, json};
-use veil_core::address::Address;
-use veil_core::delivery::{Delivery, KeyEntry, kind};
-use veil_core::grant::{GrantPage, open_entry, seal_entry};
-use veil_core::head::{Head, Index};
-use veil_core::kdf::{format_hash, label};
-use veil_core::keyrecord::{KeyRecord, Predecessor};
-use veil_core::keyring::{Bytes, KdfParams, Keyring, KeyringRecord, OwnKeys};
-use veil_core::keys::{DecryptionKey, SigningKey, VerificationKey};
-use veil_core::lock::{candidate_locks, lock};
-use veil_core::pair::{delivery_key, delivery_rkey, granted_pair_key, matched_pair_key};
-use veil_core::record::Record;
-use veil_core::seal::{Part, Position, SealedBox};
-use veil_core::sealed::{SealedRecord, open_content, open_slot, open_slotted, seal_content, seal_slotted};
-use veil_core::suite::SUITE_1;
-use veil_core::*;
+use veil_pds_core::address::Address;
+use veil_pds_core::delivery::{Delivery, KeyEntry, kind};
+use veil_pds_core::grant::{GrantPage, open_entry, seal_entry};
+use veil_pds_core::head::{Head, Index};
+use veil_pds_core::kdf::{format_hash, label};
+use veil_pds_core::keyrecord::{KeyRecord, Predecessor};
+use veil_pds_core::keyring::{Bytes, KdfParams, Keyring, KeyringRecord, OwnKeys};
+use veil_pds_core::keys::{DecryptionKey, SigningKey, VerificationKey};
+use veil_pds_core::lock::{candidate_locks, lock};
+use veil_pds_core::pair::{delivery_key, delivery_rkey, granted_pair_key, matched_pair_key};
+use veil_pds_core::record::Record;
+use veil_pds_core::seal::{Part, Position, SealedBox};
+use veil_pds_core::sealed::{SealedRecord, open_content, open_slot, open_slotted, seal_content, seal_slotted};
+use veil_pds_core::suite::SUITE_1;
+use veil_pds_core::*;
 use veil_tests::{TestRng, ns, nsid};
 
 /// The locator used wherever a vector needs one.
@@ -97,7 +97,7 @@ fn generate() -> Value {
         .iter()
         .map(|d| json!({ "seed": h(d.seed()), "encryption_key": h(&d.encryption_key().0) }))
         .collect::<Vec<_>>();
-    let bare_reader = veil_core::address::reader_id_of_bare_key(SUITE_1, &reader_dk.encryption_key().0);
+    let bare_reader = veil_pds_core::address::reader_id_of_bare_key(SUITE_1, &reader_dk.encryption_key().0);
 
     let pair_root: [u8; 32] = rng.array();
     let pair: Vec<Value> = [0u32, 1, 7]
@@ -364,7 +364,7 @@ fn generate() -> Value {
         p.set_entry(5, &entry).unwrap();
         p
     };
-    let acknowledgement = veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:abc".into() };
+    let acknowledgement = veil_pds_core::link::LinkRecord::Acknowledgement { account: "did:plc:abc".into() };
     let records: Vec<Value> = [
         (Record::Key(key_record.clone()), "self"),
         (Record::Key(successor_record.clone()), "self"),

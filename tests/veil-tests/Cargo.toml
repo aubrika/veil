@@ -8,15 +8,15 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# Builds veil-core's second, test-only suite, so that one build reads two.
-swap-read = ["veil-core/swap-test"]
+# Builds veil-pds-core's second, test-only suite, so that one build reads two.
+swap-read = ["veil-pds-core/swap-test"]
 # Makes that suite the one the whole client writes. Run the flow tests with
 # this to check that a swap changes nothing outside `suite/fusebox.rs`.
-swap = ["swap-read", "veil-core/swap-test-active"]
+swap = ["swap-read", "veil-pds-core/swap-test-active"]
 
 [dependencies]
-veil-core.workspace = true
-veil-client.workspace = true
+veil-pds-core.workspace = true
+veil-pds-client.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 data-encoding.workspace = true

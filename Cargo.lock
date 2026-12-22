@@ -1813,30 +1813,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "veil-client"
-version = "1.0.0"
-dependencies = [
- "data-encoding",
- "serde_json",
- "thiserror",
- "ureq",
- "veil-core",
- "zeroize",
-]
-
-[[package]]
 name = "veil-conformance"
 version = "1.0.0"
 dependencies = [
  "data-encoding",
  "hex",
  "serde_json",
- "veil-core",
+ "veil-pds-core",
  "veil-tests",
 ]
 
 [[package]]
-name = "veil-core"
+name = "veil-pds-client"
+version = "1.0.0"
+dependencies = [
+ "data-encoding",
+ "serde_json",
+ "thiserror",
+ "ureq",
+ "veil-pds-core",
+ "zeroize",
+]
+
+[[package]]
+name = "veil-pds-core"
 version = "1.0.0"
 dependencies = [
  "aes-gcm",
@@ -1871,8 +1871,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "veil-client",
- "veil-core",
+ "veil-pds-client",
+ "veil-pds-core",
  "zeroize",
 ]
 

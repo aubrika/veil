@@ -1,4 +1,4 @@
-//! # veil-client
+//! # veil-pds-client
 //!
 //! Owner and reader flows for Veil over any host that stores and serves
 //! atproto records.
@@ -23,5 +23,5 @@ pub use owner::{
     Slot, Slots,
 };
 pub use reader::{LockKey, Me, OpenOptions, Opened, OpenedRecord, OpenedSlot, Target, open_veil};
-pub use veil_core::Namespace;
-pub use veil_core::keyring::Tie;
+pub use veil_pds_core::Namespace;
+pub use veil_pds_core::keyring::Tie;

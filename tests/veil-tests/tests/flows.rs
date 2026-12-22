@@ -1,15 +1,15 @@
 //! End-to-end flows on the in-memory host, including a hostile host.
 
-use veil_client::host::{Host, Repo};
-use veil_client::reader::{LinkStatus, LockKey, check_link, fetch_reader_key};
-use veil_client::*;
-use veil_core::delivery::kind;
-use veil_core::keyrecord::Succession;
-use veil_core::keyring::{KdfParams, Keyring};
-use veil_core::keys::DecryptionKey;
-use veil_core::lock::lock;
-use veil_core::record::Record;
-use veil_core::{Address, Identity, OsRng, SUITE};
+use veil_pds_client::host::{Host, Repo};
+use veil_pds_client::reader::{LinkStatus, LockKey, check_link, fetch_reader_key};
+use veil_pds_client::*;
+use veil_pds_core::delivery::kind;
+use veil_pds_core::keyrecord::Succession;
+use veil_pds_core::keyring::{KdfParams, Keyring};
+use veil_pds_core::keys::DecryptionKey;
+use veil_pds_core::lock::lock;
+use veil_pds_core::record::Record;
+use veil_pds_core::{Address, Identity, OsRng, SUITE};
 use veil_tests::TestRng;
 use veil_tests::memory::{MemoryHost, MemoryRepo};
 use veil_tests::{ns, nsid};
@@ -40,7 +40,7 @@ fn contents(o: &Opened) -> Vec<String> {
 }
 
 /// Fetches `reader`'s key record and adds them as a reader of `owner`.
-fn grant(host: &MemoryHost, owner: &mut TestOwner, reader: &TestOwner) -> veil_core::ReaderId {
+fn grant(host: &MemoryHost, owner: &mut TestOwner, reader: &TestOwner) -> veil_pds_core::ReaderId {
     let rk = fetch_reader_key(host, &ns(), &reader.address()).unwrap();
     owner.add_reader(&rk).unwrap();
     rk.id
@@ -394,7 +394,7 @@ fn a_failed_key_replacement_changes_nothing() {
     a.commit().unwrap();
     // The host serves something else at that path, so the record cannot be
     // read, and so cannot be sealed again under a new key.
-    host.tamper("did:plc:a", &nsid::sealed(), &rkey, |v| v["salt"] = veil_core::record::bytes(&[0; 32]));
+    host.tamper("did:plc:a", &nsid::sealed(), &rkey, |v| v["salt"] = veil_pds_core::record::bytes(&[0; 32]));
     // A write staged before the failing call is kept.
     a.publish(&[KeyRef::Audience(circle)], b"staged before", &[]).unwrap();
     let (keyring, staged) = (a.keyring().clone(), a.staged());
@@ -438,7 +438,7 @@ fn hostile_host() {
 
     // An altered record is reported as not covered by the index, and is not
     // opened.
-    host.tamper("did:plc:a", &nsid::sealed(), &r2, |v| v["salt"] = veil_core::record::bytes(&[0; 32]));
+    host.tamper("did:plc:a", &nsid::sealed(), &r2, |v| v["salt"] = veil_pds_core::record::bytes(&[0; 32]));
     let oc = open(&host, &mut c, Target::Address(a.address())).unwrap();
     assert!(oc.uncovered.contains(&(nsid::sealed(), r2.clone())));
     assert!(oc.records.is_empty());
@@ -447,7 +447,7 @@ fn hostile_host() {
     // head refuses it.
     host.serve_stale("did:plc:a", Some(old));
     match open(&host, &mut c, Target::Address(a.address())) {
-        Err(ClientError::Core(veil_core::Error::Rollback { .. })) => {}
+        Err(ClientError::Core(veil_pds_core::Error::Rollback { .. })) => {}
         other => panic!("expected rollback, got {:?}", other.map(|o| o.counter)),
     }
     // A first-time reader cannot tell. The specification states this limit.
@@ -510,16 +510,16 @@ fn succession_and_key_rotation() {
     assert_eq!(contents(&o), ["hello"], "no rewrite needed after succession");
 
     // Someone who stole the old key signs a second successor.
-    let thief_old = veil_core::keys::SigningKey::from_seed(thief_key);
-    let thief_new = veil_core::keys::SigningKey::generate(&mut OsRng);
-    let original = veil_core::keyrecord::KeyRecord::create(
+    let thief_old = veil_pds_core::keys::SigningKey::from_seed(thief_key);
+    let thief_new = veil_pds_core::keys::SigningKey::generate(&mut OsRng);
+    let original = veil_pds_core::keyrecord::KeyRecord::create(
         &thief_old,
-        &veil_core::keys::EncryptionKey(DecryptionKey::generate(&mut OsRng).encryption_key().0.clone()),
+        &veil_pds_core::keys::EncryptionKey(DecryptionKey::generate(&mut OsRng).encryption_key().0.clone()),
         0,
         vec![],
         &mut OsRng,
     );
-    let forged = veil_core::keyrecord::KeyRecord::succeed(
+    let forged = veil_pds_core::keyrecord::KeyRecord::succeed(
         &original,
         &thief_old,
         &thief_new,
@@ -528,9 +528,11 @@ fn succession_and_key_rotation() {
     )
     .unwrap();
     host.mirror("did:plc:a", "did:plc:thief");
-    host.tamper("did:plc:thief", &nsid::key(), "self", |v| *v = veil_core::record::Record::Key(forged).to_json(&ns()));
+    host.tamper("did:plc:thief", &nsid::key(), "self", |v| {
+        *v = veil_pds_core::record::Record::Key(forged).to_json(&ns())
+    });
     let r = open(&host, &mut b, Target::Address(Address::new(SUITE, old_id, Some("did:plc:thief".into()))));
-    assert!(matches!(r, Err(ClientError::Core(veil_core::Error::SuccessionConflict))), "{:?}", r.err());
+    assert!(matches!(r, Err(ClientError::Core(veil_pds_core::Error::SuccessionConflict))), "{:?}", r.err());
 
     // A new reader can still be granted under the rotated encryption key.
     let mut c = veil(&host, "did:plc:c");
@@ -667,10 +669,11 @@ fn links() {
     assert_eq!(check_link(&host, &ns(), kr, &me, "did:plc:social", None).unwrap(), LinkStatus::Confirmed(a.address()));
     // Another account points at A's Veil, and A has not acknowledged it.
     let liar = host.create_repo("did:plc:liar");
-    let ptr =
-        veil_core::record::Record::Link(veil_core::link::LinkRecord::PublicPointer { veil: a.address().to_string() });
+    let ptr = veil_pds_core::record::Record::Link(veil_pds_core::link::LinkRecord::PublicPointer {
+        veil: a.address().to_string(),
+    });
     liar.apply_writes(
-        &[veil_client::host::Write::Create {
+        &[veil_pds_client::host::Write::Create {
             collection: nsid::link(),
             rkey: "self".into(),
             value: ptr.to_json(&ns()),

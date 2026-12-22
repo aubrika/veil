@@ -3,19 +3,19 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use veil_client::host::{Host, Repo, Write};
-use veil_client::reader::fetch_reader_key;
-use veil_client::*;
-use veil_core::delivery::{DELIVERY_SLOTS, kind};
-use veil_core::head::{Head, Index};
-use veil_core::keyrecord::{KeyRecord, Predecessor};
-use veil_core::keyring::{KdfParams, Keyring, MAX_KDF_MEM_KIB, RecoveryKey};
-use veil_core::keys::{DecryptionKey, SigningKey};
-use veil_core::lock::lock;
-use veil_core::record::Record;
-use veil_core::sealed::BlobRef;
-use veil_core::suite::{SIGNATURE_LEN, SUITE};
-use veil_core::{Address, Error, OsRng};
+use veil_pds_client::host::{Host, Repo, Write};
+use veil_pds_client::reader::fetch_reader_key;
+use veil_pds_client::*;
+use veil_pds_core::delivery::{DELIVERY_SLOTS, kind};
+use veil_pds_core::head::{Head, Index};
+use veil_pds_core::keyrecord::{KeyRecord, Predecessor};
+use veil_pds_core::keyring::{KdfParams, Keyring, MAX_KDF_MEM_KIB, RecoveryKey};
+use veil_pds_core::keys::{DecryptionKey, SigningKey};
+use veil_pds_core::lock::lock;
+use veil_pds_core::record::Record;
+use veil_pds_core::sealed::BlobRef;
+use veil_pds_core::suite::{SIGNATURE_LEN, SUITE};
+use veil_pds_core::{Address, Error, OsRng};
 use veil_tests::memory::{MemoryHost, MemoryRepo, RepoState};
 use veil_tests::{ns, nsid};
 
@@ -45,7 +45,7 @@ fn contents(o: &Opened) -> Vec<String> {
 }
 
 /// Fetches `reader`'s key record and adds them as a reader of `owner`.
-fn grant(host: &MemoryHost, owner: &mut TestOwner, reader: &TestOwner) -> veil_core::ReaderId {
+fn grant(host: &MemoryHost, owner: &mut TestOwner, reader: &TestOwner) -> veil_pds_core::ReaderId {
     let rk = fetch_reader_key(host, &ns(), &reader.address()).unwrap();
     owner.add_reader(&rk).unwrap();
     rk.id
@@ -166,7 +166,7 @@ struct Removed {
     owner: TestOwner,
     reader: TestOwner,
     circle: AudienceId,
-    reader_id: veil_core::ReaderId,
+    reader_id: veil_pds_core::ReaderId,
     /// The owner's keyring from before the removal.
     stale: Keyring,
     /// The repository from before the removal.
@@ -518,7 +518,8 @@ impl Repo for Raced {
     fn apply_writes(&self, writes: &[Write], swap_commit: Option<&str>) -> Result<Option<String>> {
         let commit = self.inner.apply_writes(writes, swap_commit)?;
         if self.armed.swap(false, Ordering::SeqCst) {
-            let other = Record::Link(veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:other".into() });
+            let other =
+                Record::Link(veil_pds_core::link::LinkRecord::Acknowledgement { account: "did:plc:other".into() });
             let write =
                 Write::Create { collection: nsid::link(), rkey: "other-device".into(), value: other.to_json(&ns()) };
             self.inner.apply_writes(&[write], None)?;

@@ -3,9 +3,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::thread;
-use veil_client::ClientError;
-use veil_client::host::Repo;
-use veil_client::xrpc::XrpcHost;
+use veil_pds_client::ClientError;
+use veil_pds_client::host::Repo;
+use veil_pds_client::xrpc::XrpcHost;
 
 /// Serves one canned HTTP response per connection, in order, then stops.
 /// Returns the server's base URL.

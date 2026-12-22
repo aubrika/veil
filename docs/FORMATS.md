@@ -52,7 +52,7 @@ A suite is six algorithms. Suite 1 is:
 | HPKE | base mode; KEM `0x0042` (draft-ietf-hpke-pq), KDF `0x0002`, AEAD `0x0002` |
 
 The reference implementation names them in one file,
-`crates/veil-core/src/suite/fusebox.rs`.
+`crates/veil-pds-core/src/suite/fusebox.rs`.
 
 **What every suite must share.** These lengths have no length prefix in the
 formats, so a suite cannot change them: a hash is 48 bytes, an AEAD tag is 16
@@ -290,7 +290,7 @@ The canonical bytes are built from the record's fields. The host's encoding
 
 The keyring key is Argon2id v1.3 of the passphrase, with the record's salt and
 parameters and a 32-byte output. The plaintext is the CBOR encoding of the
-`Keyring` structure in `crates/veil-core/src/keyring.rs`, with maps in field
+`Keyring` structure in `crates/veil-pds-core/src/keyring.rs`, with maps in field
 order, sealed at `(keyring, "self")` with the owner's root identity as author.
 
 A client refuses parameters above 1 GiB of memory (`memKib` 1,048,576), 16

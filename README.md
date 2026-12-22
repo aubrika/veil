@@ -1,9 +1,14 @@
 # Veil
 
-Veil is a record format and client library that turns an atproto repository
-into storage only chosen readers can open. The host is an ordinary, unmodified
-PDS, which stores and serves records it cannot read. This is the reference
-implementation, in Rust: version 1.0.
+Veil is an encrypted personal data store (PDS) for atproto: one person's
+records, which only the readers they choose can open. It is a record format
+and a client library. This is the reference implementation, in Rust: version
+1.0.
+
+A Veil needs a host to store and serve it. The host is an ordinary, unmodified
+atproto server, and cannot read what it holds. atproto's own documents call
+that server a PDS too. Here, **PDS** means the store and **PDS host** means
+the server.
 
 > **Status.** Veil 1.0 has not been independently reviewed. It is a foundation
 > to build and test on, not yet something to trust with secrets that matter.
@@ -24,12 +29,33 @@ step. The source is
 [`tests/veil-tests/examples/tour.rs`](tests/veil-tests/examples/tour.rs), and
 reads as a first example of the API.
 
-The same tour runs against a real PDS, where it creates three throwaway
+The same tour runs against a real PDS host, where it creates three throwaway
 accounts. [`tests/pds`](tests/pds/README.md) starts a local one:
 
 ```sh
 VEIL_PDS_URL=http://localhost:PORT cargo run -p veil-tests --example tour
 ```
+
+## On its own, or beside other records
+
+A Veil is complete in itself. It has its own identity, which is the hash of
+its own signing key, its own signed list of everything it holds, and its own
+keyring. It does not rely on a Bluesky account, or on the host's signatures.
+So it can be kept either way:
+
+- **Standalone:** in an account that holds nothing but the Veil.
+- **Beside other records:** in the same repository as, say, a person's Bluesky
+  posts. Veil's collections are separate from theirs.
+
+Either way it can be linked to another atproto account, publicly or so that
+only chosen readers can tell, or not linked at all. It can move to another
+host and stay the same Veil: the DID in an address says only where to look.
+
+Veil does not include a host. The client comes with one kind of host
+connection, to any PDS host over XRPC, atproto's HTTP API. Another kind is an
+implementation of the `Host` and `Repo` traits in
+`crates/veil-pds-client/src/host.rs`: read and list records, store and fetch
+blobs, and apply a batch of writes atomically.
 
 ## Documents
 
@@ -49,13 +75,13 @@ Veil is not on crates.io. Depend on a release tag:
 
 ```toml
 [dependencies]
-veil-client = { git = "https://github.com/aubrika/veil", tag = "v1.0.0" }
-veil-core = { git = "https://github.com/aubrika/veil", tag = "v1.0.0" }
+veil-pds-client = { git = "https://github.com/aubrika/veil", tag = "v1.0.0" }
+veil-pds-core = { git = "https://github.com/aubrika/veil", tag = "v1.0.0" }
 ```
 
 It builds with stable Rust (1.97 when 1.0 was released) and has no `unsafe`
 code of its own. The client is blocking. A caller gives it the address of a
-PDS: it does not resolve handles or DIDs.
+PDS host: it does not resolve handles or DIDs.
 
 **No compatibility promise.** 1.0 is the first tagged release, not a
 commitment to stability. Neither the record formats nor the Rust API are
@@ -69,9 +95,9 @@ What a client needs:
 
 | Path | What it is |
 |---|---|
-| `crates/veil-core` | Record formats and cryptography. No I/O |
-| `crates/veil-core/src/suite` | The only directory that names an algorithm. `fusebox.rs` defines suite 1 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384) and picks the suite a build writes |
-| `crates/veil-client` | Owner and reader flows over any host, and an XRPC host for any PDS |
+| `crates/veil-pds-core` | Record formats and cryptography. No I/O |
+| `crates/veil-pds-core/src/suite` | The only directory that names an algorithm. `fusebox.rs` defines suite 1 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384) and picks the suite a build writes |
+| `crates/veil-pds-client` | Owner and reader flows over any host, and a connection to any PDS host over XRPC |
 | `lexicons` | The seven record lexicons, written for the placeholder namespace `dev.example` (see [`lexicons/README.md`](lexicons/README.md)) |
 | `docs/` | The design, the byte-level encodings and the security model |
 
@@ -83,7 +109,7 @@ Testing and verification, under `tests/`:
 | `tests/conformance` | Generates and checks the test vectors |
 | `tests/vectors/suite1.json` | Suite 1 test vectors |
 | `tests/conformance-ts` | A second, independent check of the vectors in strict TypeScript (noble, panva/hpke) |
-| `tests/pds` | A local reference PDS for the real-PDS tests |
+| `tests/pds` | A local reference PDS host for the tests against a real one |
 
 ## Build and test
 
@@ -95,11 +121,11 @@ cargo run -p veil-tests --example tour                    # the tour above
 VEIL_HOSTILE_ROUNDS=20000 cargo test -p veil-tests --test hostile   # a longer run of the hostile-host test
 ```
 
-To test against a real PDS, see [`tests/pds/README.md`](tests/pds/README.md).
+To test against a real PDS host, see [`tests/pds/README.md`](tests/pds/README.md).
 
 ## Changing an algorithm
 
-Every algorithm is named in `crates/veil-core/src/suite/fusebox.rs` and nowhere
+Every algorithm is named in `crates/veil-pds-core/src/suite/fusebox.rs` and nowhere
 else. A suite is one `impl Suite` there, with six `type` lines. `Active` is the
 suite a build writes. Records are read under the suite their own suite byte
 names, so a build can read several suites while it writes one.
@@ -120,8 +146,8 @@ such a succession. Nothing makes one yet.
 ## A sketch of the API
 
 ```rust
-use veil_client::{Namespace, Owner, KeyRef, KeyringStore, Tie, open_veil, Target, OpenOptions};
-use veil_client::reader::fetch_reader_key;
+use veil_pds_client::{Namespace, Owner, KeyRef, KeyringStore, Tie, open_veil, Target, OpenOptions};
+use veil_pds_client::reader::fetch_reader_key;
 
 // The namespace of the Veil's collections. An owner and its readers use the same one.
 let ns = Namespace::placeholder();
@@ -160,7 +186,7 @@ One record can hold parts under different locks. The record's own lock is
 outermost, and each nested slot has a lock of its own inside it:
 
 ```rust
-use veil_client::{Slot, Slots};
+use veil_pds_client::{Slot, Slots};
 
 // A profile for members, with a section only the friends circle can open.
 // The record always has four slots, used or not, so its shape says nothing.
@@ -225,7 +251,7 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
   older than the head, a keyring record or key record the head does not cover,
   Argon2id parameters changed by the host, imported audience keys, a write from
   another device between two of this one's, and the 32-key delivery limit.
-- **Real PDS.** Atomic writes, `swapCommit`, blob deletion, more than 200 writes,
+- **Real PDS host.** Atomic writes, `swapCommit`, blob deletion, more than 200 writes,
   restore, and byte-exact round trips.
 
 ## Licence

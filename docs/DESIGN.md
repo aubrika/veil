@@ -1,8 +1,10 @@
 # Veil: how it works
 
-Veil turns an atproto repository into storage that only chosen readers can
-open. It is a record format and a client library. The host is an ordinary,
-unmodified PDS, which stores and serves records it cannot read.
+Veil is an encrypted personal data store (PDS): one person's records in an
+atproto repository, which only the readers they choose can open. It is a
+record format and a client library. The host is an ordinary, unmodified
+atproto server, which stores and serves records it cannot read. These
+documents call that server the PDS host, or the host.
 
 This document says what the parts are and why. `FORMATS.md` gives every
 encoding byte for byte, and `SECURITY-MODEL.md` says what all of this does and
@@ -28,7 +30,7 @@ A Veil's owner has a signing key and a decryption key. The **identity** of a
 Veil is the hash of its signing key's public half and the suite byte.
 Everything about a Veil is checked against that hash. The repository's DID is
 only a **locator**: where to fetch the records from. A Veil does not depend
-on the DID, the PDS account or the PDS's own signatures for anything it
+on the DID, the atproto account or the host's own signatures for anything it
 protects, so taking over the account does not let anyone forge a Veil or read
 it.
 

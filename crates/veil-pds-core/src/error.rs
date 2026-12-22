@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-/// Every failure in veil-core. Decryption failures are deliberately not
+/// Every failure in veil-pds-core. Decryption failures are deliberately not
 /// distinguished from each other: a reader learns only that a key did not open
 /// a ciphertext.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]

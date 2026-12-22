@@ -3,7 +3,7 @@
 
 use crate::Result;
 use serde_json::Value;
-use veil_core::sealed::BlobRef;
+use veil_pds_core::sealed::BlobRef;
 
 /// Read access to any repository.
 pub trait Host {
@@ -85,9 +85,9 @@ pub trait Repo: Host {
     fn apply_writes(&self, writes: &[Write], swap_commit: Option<&str>) -> Result<Option<String>>;
 }
 
-// Limits of the reference PDS's `com.atproto.repo.applyWrites`.
+// Limits of the reference PDS host's `com.atproto.repo.applyWrites`.
 
-/// Most writes the reference PDS accepts in one `applyWrites` call.
+/// Most writes the reference PDS host accepts in one `applyWrites` call.
 pub const MAX_WRITES_PER_COMMIT: usize = 200;
-/// Largest JSON request body, in bytes, the reference PDS accepts.
+/// Largest JSON request body, in bytes, the reference PDS host accepts.
 pub const MAX_JSON_BODY: usize = 1_000_000;
