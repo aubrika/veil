@@ -14,21 +14,22 @@ import * as N from '@panva/hpke-noble';
 
 // ---- the vector file, as conformance/vectors/suite1.json lays it out
 type Hex = string;
-interface B { $bytes: string }
+// Bytes as atproto JSON carries them: base64 under `$bytes`.
+interface JsonBytes { $bytes: string }
 interface KeyRecordJson {
-  suite: number; verificationKey: B; encryptionKey: B; seq: number; signature: B;
-  predecessors: { verificationKey: B; signature: B }[];
+  suite: number; verificationKey: JsonBytes; encryptionKey: JsonBytes; seq: number; signature: JsonBytes;
+  predecessors: { verificationKey: JsonBytes; signature: JsonBytes }[];
 }
-interface HeadJson { suite: number; identity: B; counter: number; locator: string; indexHash: B; signature: B }
-interface BoxJson { suite: number; salt: B; commitment: B; ciphertext: B }
+interface HeadJson { suite: number; identity: JsonBytes; counter: number; locator: string; indexHash: JsonBytes; signature: JsonBytes }
+interface BoxJson { suite: number; salt: JsonBytes; commitment: JsonBytes; ciphertext: JsonBytes }
 interface SealedJson extends BoxJson {
-  blobs: { blob: { ref: { $link: string }; size: number }; salt: B; commitment: B }[];
+  blobs: { blob: { ref: { $link: string }; size: number }; salt: JsonBytes; commitment: JsonBytes }[];
 }
 interface KeyringJson extends BoxJson {
-  kdf: { alg: string; memKib: number; iterations: number; parallelism: number; salt: B };
+  kdf: { alg: string; memKib: number; iterations: number; parallelism: number; salt: JsonBytes };
 }
-interface GrantJson { suite: number; entries: B }
-type LinkJson = { veil: string } | { pointer: B } | { account: string };
+interface GrantJson { suite: number; entries: JsonBytes }
+type LinkJson = { veil: string } | { pointer: JsonBytes } | { account: string };
 type PartKind = 'record' | 'blob' | 'slot';
 interface Part { kind: PartKind; index: number }
 interface KeyRecordExpect { identity: Hex; root: Hex; successions: [Hex, Hex][] }
@@ -62,7 +63,7 @@ const enc = new TextEncoder();
 const hex = (b: Uint8Array): string => Buffer.from(b).toString('hex');
 const unhex = (s: Hex): Uint8Array => Uint8Array.from(Buffer.from(s, 'hex'));
 const eq = (a: Uint8Array, b: Uint8Array): boolean => hex(a) === hex(b);
-const b64 = (o: B): Uint8Array => Uint8Array.from(Buffer.from(o.$bytes, 'base64'));
+const b64 = (o: JsonBytes): Uint8Array => Uint8Array.from(Buffer.from(o.$bytes, 'base64'));
 const cmp = (a: Uint8Array, b: Uint8Array): number => Buffer.compare(a, b);
 const cat = (...a: Uint8Array[]): Uint8Array => {
   const o = new Uint8Array(a.reduce((s, x) => s + x.length, 0));
@@ -71,10 +72,10 @@ const cat = (...a: Uint8Array[]): Uint8Array => {
   return o;
 };
 
-// ---- canonical encoding
-class W {
+// ---- canonical encoding: big-endian integers, length-prefixed byte strings
+class Writer {
   private readonly parts: Uint8Array[] = [];
-  static tagged(t: string): W { return new W().bytes(enc.encode(t)); }
+  static tagged(t: string): Writer { return new Writer().bytes(enc.encode(t)); }
   u8(x: number): this { this.parts.push(Uint8Array.of(x)); return this; }
   u32(x: number): this { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, x); this.parts.push(b); return this; }
   u64(x: number): this { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(x)); this.parts.push(b); return this; }
@@ -83,41 +84,51 @@ class W {
   raw(b: Uint8Array): this { this.parts.push(b); return this; }
   done(): Uint8Array { return cat(...this.parts); }
 }
+// HKDF info: the tagged label, the suite, then each field length-prefixed.
 const info = (label: string, fields: Uint8Array[]): Uint8Array => {
-  const w = W.tagged(label).u8(1);
+  const w = Writer.tagged(label).u8(1);
   for (const f of fields) w.bytes(f);
   return w.done();
 };
-const be32 = (x: number): Uint8Array => new W().u32(x).done();
+const be32 = (x: number): Uint8Array => new Writer().u32(x).done();
 
 // ---- primitives as Veil uses them
 const identityOf = (vk: Uint8Array): Uint8Array => sha384(cat(Uint8Array.of(1), vk));
-const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
+// Lowercase RFC 4648 base32, without padding.
+const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
 const base32 = (b: Uint8Array): string => {
   let bits = 0, val = 0, out = '';
   for (const x of b) {
+    // At most 12 bits are pending here, so 16 bits of `val` are enough.
     val = ((val << 8) | x) & 0xffff;
     bits += 8;
-    while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; }
+    while (bits >= 5) { out += BASE32_ALPHABET[(val >>> (bits - 5)) & 31]; bits -= 5; }
   }
-  if (bits > 0) out += B32[(val << (5 - bits)) & 31];
+  if (bits > 0) out += BASE32_ALPHABET[(val << (5 - bits)) & 31];
   return out;
 };
-const address = (id: Uint8Array, loc?: string): string =>
-  'veil:' + base32(cat(id, sha384(cat(enc.encode('veil/address/v1'), id)).slice(0, 4))) + (loc ? '@' + loc : '');
-interface Derived { k: Uint8Array; n: Uint8Array; c: Uint8Array }
+// An address is the identity and a 4-byte checksum in base32, then the
+// locator, if there is one.
+const address = (id: Uint8Array, loc?: string): string => {
+  const checksum = sha384(cat(enc.encode('veil/address/v1'), id)).slice(0, 4);
+  const base = 'veil:' + base32(cat(id, checksum));
+  return loc ? `${base}@${loc}` : base;
+};
+// One key and salt give the AES-256-GCM key, the nonce, and the commitment.
+interface Derived { key: Uint8Array; nonce: Uint8Array; commitment: Uint8Array }
 const derive = (key: Uint8Array, salt: Uint8Array): Derived => {
   const o = hkdf(sha384, key, salt, info('veil/seal/v1', []), 76);
-  return { k: o.slice(0, 32), n: o.slice(32, 44), c: o.slice(44, 76) };
+  return { key: o.slice(0, 32), nonce: o.slice(32, 44), commitment: o.slice(44, 76) };
 };
 const PART: Record<PartKind, number> = { record: 0, blob: 1, slot: 2 };
 const aad = (author: Uint8Array, coll: string, rkey: string, part: Part = { kind: 'record', index: 0 }): Uint8Array =>
-  W.tagged('veil/aad/v1').u8(1).raw(author).str(coll).str(rkey).u8(PART[part.kind]).u32(part.index).done();
+  Writer.tagged('veil/aad/v1').u8(1).raw(author).str(coll).str(rkey).u8(PART[part.kind]).u32(part.index).done();
 const open = (key: Uint8Array, salt: Uint8Array, commitment: Uint8Array, ct: Uint8Array, ad: Uint8Array): Uint8Array => {
   const d = derive(key, salt);
-  if (!eq(d.c, commitment)) throw new Error('commitment');
-  return gcm(d.k, d.n, ad).decrypt(ct);
+  if (!eq(d.commitment, commitment)) throw new Error('commitment');
+  return gcm(d.key, d.nonce, ad).decrypt(ct);
 };
+// Padded content is a 4-byte length, the content, then zeros.
 const unpad = (p: Uint8Array): Uint8Array => {
   const n = new DataView(p.buffer, p.byteOffset, p.byteLength).getUint32(0);
   if (p.slice(4 + n).some((x) => x !== 0)) throw new Error('padding');
@@ -139,47 +150,47 @@ const hpke = new H.CipherSuite(N.KEM_ML_KEM_1024, H.KDF_HKDF_SHA384, H.AEAD_AES_
 
 // ---- records
 const keySigned = (r: KeyRecordJson): Uint8Array => {
-  const w = W.tagged('veil/key-record/v1').u8(r.suite).bytes(b64(r.verificationKey)).bytes(b64(r.encryptionKey))
+  const w = Writer.tagged('veil/key-record/v1').u8(r.suite).bytes(b64(r.verificationKey)).bytes(b64(r.encryptionKey))
     .u64(r.seq).u32(r.predecessors.length);
   for (const p of r.predecessors) w.bytes(b64(p.verificationKey)).bytes(b64(p.signature));
   return w.done();
 };
 const headSigned = (r: HeadJson): Uint8Array =>
-  W.tagged('veil/head/v1').u8(r.suite).raw(b64(r.identity)).u64(r.counter).str(r.locator).raw(b64(r.indexHash)).done();
-const box = (w: W, r: BoxJson): W => w.raw(b64(r.salt)).raw(b64(r.commitment)).bytes(b64(r.ciphertext));
+  Writer.tagged('veil/head/v1').u8(r.suite).raw(b64(r.identity)).u64(r.counter).str(r.locator).raw(b64(r.indexHash)).done();
+const box = (w: Writer, r: BoxJson): Writer => w.raw(b64(r.salt)).raw(b64(r.commitment)).bytes(b64(r.ciphertext));
 function canonical(coll: string, record: unknown): Uint8Array {
   switch (coll.slice(NS.length + 1)) {
     case 'key': {
       const r = record as KeyRecordJson;
-      return cat(keySigned(r), new W().bytes(b64(r.signature)).done());
+      return cat(keySigned(r), new Writer().bytes(b64(r.signature)).done());
     }
     case 'head': {
       const r = record as HeadJson;
-      return cat(headSigned(r), new W().bytes(b64(r.signature)).done());
+      return cat(headSigned(r), new Writer().bytes(b64(r.signature)).done());
     }
     case 'grant': {
       const r = record as GrantJson;
-      return W.tagged('veil/grant-record/v1').u8(r.suite).bytes(b64(r.entries)).done();
+      return Writer.tagged('veil/grant-record/v1').u8(r.suite).bytes(b64(r.entries)).done();
     }
     case 'delivery': {
       const r = record as BoxJson;
-      return box(W.tagged('veil/delivery-record/v1').u8(r.suite), r).done();
+      return box(Writer.tagged('veil/delivery-record/v1').u8(r.suite), r).done();
     }
     case 'sealed': {
       const r = record as SealedJson;
-      const w = box(W.tagged('veil/sealed-record/v1').u8(r.suite), r).u32(r.blobs.length);
+      const w = box(Writer.tagged('veil/sealed-record/v1').u8(r.suite), r).u32(r.blobs.length);
       for (const b of r.blobs) w.str(b.blob.ref.$link).u64(b.blob.size).raw(b64(b.salt)).raw(b64(b.commitment));
       return w.done();
     }
     case 'keyring': {
       const r = record as KeyringJson;
       const k = r.kdf;
-      return box(W.tagged('veil/keyring-record/v1').u8(r.suite).str('argon2id').u32(k.memKib).u32(k.iterations)
+      return box(Writer.tagged('veil/keyring-record/v1').u8(r.suite).str('argon2id').u32(k.memKib).u32(k.iterations)
         .u32(k.parallelism).raw(b64(k.salt)), r).done();
     }
     case 'link': {
       const r = record as LinkJson;
-      const w = W.tagged('veil/link/v1');
+      const w = Writer.tagged('veil/link/v1');
       if ('veil' in r) w.u8(1).str(r.veil);
       else if ('pointer' in r) w.u8(2).raw(b64(r.pointer));
       else w.u8(3).str(r.account);
@@ -198,20 +209,26 @@ function verifyKeyRecord(r: KeyRecordJson, pinned: Uint8Array): KeyRecordExpect 
   if (start < 0) throw new Error('identity');
   const successions: [Hex, Hex][] = [];
   for (let i = start; i < r.predecessors.length; i++) {
-    const [vk, next, from, to, p] = [vks[i], vks[i + 1], ids[i], ids[i + 1], r.predecessors[i]];
+    // Each predecessor signed the verification key that succeeded it.
+    const vk = vks[i];
+    const next = vks[i + 1];
+    const from = ids[i];
+    const to = ids[i + 1];
+    const p = r.predecessors[i];
     if (!vk || !next || !from || !to || !p) throw new Error('chain');
-    const msg = W.tagged('veil/succession-message/v1').u8(r.suite).bytes(next).done();
+    const msg = Writer.tagged('veil/succession-message/v1').u8(r.suite).bytes(next).done();
     if (!ml_dsa87.verify(b64(p.signature), msg, vk, ctx('veil/succession/v1'))) throw new Error('succession');
     successions.push([hex(from), hex(to)]);
   }
-  const [root, last] = [ids[0], ids.at(-1)];
+  const root = ids[0];
+  const last = ids.at(-1);
   if (!root || !last) throw new Error('chain');
   return { identity: hex(last), root: hex(root), successions };
 }
 const indexBytes = (entries: IndexEntry[]): Uint8Array => {
   const key = (e: IndexEntry): Uint8Array => enc.encode(e.collection + '\0' + e.rkey);
   const s = [...entries].sort((a, b) => cmp(key(a), key(b)));
-  const w = W.tagged('veil/index/v1').u32(s.length);
+  const w = Writer.tagged('veil/index/v1').u32(s.length);
   for (const e of s) w.str(e.collection).str(e.rkey).raw(unhex(e.hash));
   return w.done();
 };
@@ -263,8 +280,8 @@ for (const [i, t] of v.seal.entries()) {
   const ad = aad(unhex(t.author), t.collection, t.rkey, t.part);
   await check(`seal[${i}]`, () => {
     const d = derive(unhex(t.key), unhex(t.salt));
-    return eq(ad, unhex(t.aad)) && eq(d.c, unhex(t.commitment)) &&
-      eq(gcm(d.k, d.n, ad).encrypt(unhex(t.plaintext)), unhex(t.ciphertext));
+    return eq(ad, unhex(t.aad)) && eq(d.commitment, unhex(t.commitment)) &&
+      eq(gcm(d.key, d.nonce, ad).encrypt(unhex(t.plaintext)), unhex(t.ciphertext));
   });
 }
 for (const [i, t] of v.grant.entries()) {
@@ -294,7 +311,11 @@ for (const [i, t] of v.head.entries()) {
     if (r.counter < t.highest_seen) throw new Error('rollback');
     if (!eq(sha384(unhex(t.index)), b64(r.indexHash))) throw new Error('index');
   };
-  await check(`head[${i}]`, async () => (t.expect === 'fail' ? fails(run) : (run(), true)));
+  await check(`head[${i}]`, async () => {
+    if (t.expect === 'fail') return fails(run);
+    run();
+    return true;
+  });
 }
 for (const [i, t] of v.index.entries()) {
   await check(`index[${i}]`, () => eq(indexBytes(t.entries), unhex(t.bytes)) && eq(sha384(unhex(t.bytes)), unhex(t.hash)));
@@ -305,6 +326,8 @@ for (const [i, t] of v.delivery_open.entries()) {
     const owner = unhex(t.owner);
     const pt = open(deliveryKey(unhex(t.pair_key), owner), b64(r.salt), b64(r.commitment), b64(r.ciphertext),
       aad(owner, `${NS}.delivery`, t.rkey));
+    // A delivery is a version byte, then 32 slots of a kind byte and a
+    // 32-byte key. Kind 0 marks an empty slot.
     if (pt.length !== 1968 || pt[0] !== 1) return false;
     const keys: { kind: number; key: Hex }[] = [];
     for (let s = 0; s < 32; s++) {
