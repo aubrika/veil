@@ -4,11 +4,6 @@ Veil is a record format and client library that turns an atproto repository
 into storage only chosen readers can open. This is the **reference build of the
 21 December 2026 specification**, in Rust.
 
-> **Unreviewed.** The specification requires a security review of keys, grants,
-> sealing and the head before they are built for use. This build exists so that
-> review has code and test vectors to work from. Do not use it to protect real
-> data.
-
 ## Layout
 
 What a client needs:

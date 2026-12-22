@@ -1,7 +1,7 @@
 //! # veil-client
 //!
 //! Owner and reader flows for Veil over any host that stores and serves
-//! atproto records. **Unreviewed reference implementation.**
+//! atproto records.
 //!
 //! - [`host`]: the interface a host must offer, and nothing more.
 //! - [`xrpc`]: a host reached over atproto XRPC.
