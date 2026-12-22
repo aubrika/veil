@@ -44,6 +44,22 @@ jobs:
       # The real-PDS tests are #[ignore]d here; the real-pds job runs them.
       - run: cargo test --workspace --locked
 
+  # Checks that the algorithms can be swapped in `suite/fusebox.rs` alone, with
+  # veil-core's test-only second suite.
+  swap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # One build that reads two suites.
+      - run: cargo test -p veil-tests --locked --features swap-read --test swap
+      # The second suite as the one the client writes: every flow, unchanged.
+      - run: cargo test -p veil-tests --locked --features swap --test swap --test flows --test review
+      - run: cargo clippy -p veil-core -p veil-tests --all-targets --locked --features veil-tests/swap -- -D warnings
+
   conformance-ts:
     runs-on: ubuntu-latest
     defaults:
