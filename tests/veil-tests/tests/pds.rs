@@ -7,10 +7,11 @@ use veil_client::host::{Host, Repo, Write};
 use veil_client::reader::fetch_reader_key;
 use veil_client::xrpc::{XrpcHost, XrpcRepo, random_handle};
 use veil_client::*;
+use veil_core::OsRng;
 use veil_core::delivery::kind;
 use veil_core::keyring::{KdfParams, Keyring};
 use veil_core::keys::DecryptionKey;
-use veil_core::{OsRng, nsid};
+use veil_tests::{ns, nsid};
 
 /// The password of every account these tests create.
 const PASSWORD: &str = "password-for-tests";
@@ -35,10 +36,10 @@ fn store() -> KeyringStore {
 #[ignore]
 fn end_to_end_on_a_real_pds() {
     let host = XrpcHost::new(&url());
-    let mut a = Owner::create(account(), OsRng, store()).unwrap();
-    let mut b = Owner::create(account(), OsRng, store()).unwrap();
+    let mut a = Owner::create(&ns(), account(), OsRng, store()).unwrap();
+    let mut b = Owner::create(&ns(), account(), OsRng, store()).unwrap();
     let circle = a.create_audience(kind::CIRCLE, "friends");
-    let rk = fetch_reader_key(&host, &b.address()).unwrap();
+    let rk = fetch_reader_key(&host, &ns(), &b.address()).unwrap();
     a.add_reader(&rk).unwrap();
     a.admit(&rk.id, circle, Tie::Grant).unwrap();
     let photo = vec![0xabu8; 100_000];
@@ -80,7 +81,7 @@ fn end_to_end_on_a_real_pds() {
 #[test]
 #[ignore]
 fn apply_writes_is_atomic() {
-    let a = Owner::create(account(), OsRng, store()).unwrap();
+    let a = Owner::create(&ns(), account(), OsRng, store()).unwrap();
     let repo = a.repo();
     let probe = veil_core::record::Record::Link(veil_core::link::LinkRecord::Acknowledgement {
         account: "did:plc:probe".into(),
@@ -88,7 +89,7 @@ fn apply_writes_is_atomic() {
     let head = repo.get_record(&repo.did(), &nsid::head(), "self").unwrap().unwrap();
     let result = repo.apply_writes(
         &[
-            Write::Create { collection: nsid::link(), rkey: "probe".into(), value: probe.to_json() },
+            Write::Create { collection: nsid::link(), rkey: "probe".into(), value: probe.to_json(&ns()) },
             // Fails: the head already exists.
             Write::Create { collection: nsid::head(), rkey: "self".into(), value: head },
         ],
@@ -104,13 +105,13 @@ fn apply_writes_is_atomic() {
 #[test]
 #[ignore]
 fn swap_commit_detects_another_writer() {
-    let mut a = Owner::create(account(), OsRng, KeyringStore::Elsewhere).unwrap();
+    let mut a = Owner::create(&ns(), account(), OsRng, KeyringStore::Elsewhere).unwrap();
     let kr = a.keyring().clone();
     let did = a.repo().did();
     let circle1 = a.create_audience(kind::CIRCLE, "x");
     // A second device signs in to the same account, with the same keyring.
     let repo = XrpcHost::new(&url()).login(&did, PASSWORD).unwrap();
-    let mut other = Owner::load(repo, OsRng, kr, KeyringStore::Elsewhere).unwrap();
+    let mut other = Owner::load(&ns(), repo, OsRng, kr, KeyringStore::Elsewhere).unwrap();
     a.publish(&[KeyRef::Audience(circle1)], b"one", &[]).unwrap();
     a.commit().unwrap();
     let circle2 = other.create_audience(kind::CIRCLE, "y");
@@ -122,7 +123,7 @@ fn swap_commit_detects_another_writer() {
 #[ignore]
 fn more_than_200_writes_split_across_commits() {
     let host = XrpcHost::new(&url());
-    let mut a = Owner::create(account(), OsRng, store()).unwrap();
+    let mut a = Owner::create(&ns(), account(), OsRng, store()).unwrap();
     let circle = a.create_audience(kind::CIRCLE, "big");
     let mut readers = vec![];
     for _ in 0..230 {
@@ -147,10 +148,10 @@ fn restore_on_a_real_pds() {
     let host = XrpcHost::new(&url());
     let acct = account();
     let did = acct.did();
-    let mut a = Owner::create(acct, OsRng, store()).unwrap();
-    let mut b = Owner::create(account(), OsRng, store()).unwrap();
+    let mut a = Owner::create(&ns(), acct, OsRng, store()).unwrap();
+    let mut b = Owner::create(&ns(), account(), OsRng, store()).unwrap();
     let circle = a.create_audience(kind::CIRCLE, "friends");
-    let rk = fetch_reader_key(&host, &b.address()).unwrap();
+    let rk = fetch_reader_key(&host, &ns(), &b.address()).unwrap();
     a.add_reader(&rk).unwrap();
     a.admit(&rk.id, circle, Tie::Grant).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"kept", &[]).unwrap();
@@ -159,7 +160,7 @@ fn restore_on_a_real_pds() {
     drop(a);
     // Every device is lost: sign in again and restore from the passphrase.
     let repo = XrpcHost::new(&url()).login(&did, PASSWORD).unwrap();
-    let (mut a2, summary) = Owner::restore(repo, OsRng, &identity, b"pass").unwrap();
+    let (mut a2, summary) = Owner::restore(&ns(), repo, OsRng, &identity, b"pass").unwrap();
     assert_eq!(summary[0].members, vec![rk.id]);
     a2.finish_restore(&[(summary[0].id, summary[0].members.clone())]).unwrap();
     let (kr, me) = b.reader_parts();

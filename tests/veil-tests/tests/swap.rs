@@ -15,17 +15,19 @@ use std::path::Path;
 use veil_client::reader::fetch_reader_key;
 use veil_client::*;
 use veil_core::delivery::kind;
+use veil_core::kdf::{format_hash, label};
 use veil_core::keyring::KdfParams;
 use veil_core::record::Record;
-use veil_core::{Error, OsRng, SUITE, SuiteId, nsid};
+use veil_core::{Address, Error, OsRng, SUITE, SuiteId};
 use veil_tests::memory::{MemoryHost, MemoryRepo};
+use veil_tests::{ns, nsid};
 
 type TestOwner = Owner<MemoryRepo, OsRng>;
 
 /// Creates a Veil in a new repository on `host`, with its keyring in the Veil.
 fn veil(host: &MemoryHost, did: &str) -> TestOwner {
     let store = KeyringStore::from_passphrase(b"pass", KdfParams::insecure_fast(&mut OsRng)).unwrap();
-    Owner::create(host.create_repo(did), OsRng, store).unwrap()
+    Owner::create(&ns(), host.create_repo(did), OsRng, store).unwrap()
 }
 
 /// Opens `target` as `reader`, with default options.
@@ -40,7 +42,7 @@ fn veil_with_a_reader(host: &MemoryHost) -> (TestOwner, TestOwner, AudienceId) {
     let mut a = veil(host, "did:plc:a");
     let b = veil(host, "did:plc:b");
     let circle = a.create_audience(kind::CIRCLE, "circle");
-    let key = fetch_reader_key(host, &b.address()).unwrap();
+    let key = fetch_reader_key(host, &ns(), &b.address()).unwrap();
     a.add_reader(&key).unwrap();
     a.admit(&key.id, circle, Tie::Grant).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"under the active suite", &[]).unwrap();
@@ -163,7 +165,7 @@ fn a_suite_this_build_lacks_is_refused() {
     for ((collection, _), value) in &snapshot.records {
         let mut other = value.clone();
         other["suite"] = UNKNOWN.into();
-        assert_eq!(Record::from_json(collection, &other), Err(Error::UnsupportedSuite(UNKNOWN)), "{collection}");
+        assert_eq!(Record::from_json(&ns(), collection, &other), Err(Error::UnsupportedSuite(UNKNOWN)), "{collection}");
     }
 
     // A sealed record of an unknown suite is reported and skipped. The same
@@ -180,24 +182,39 @@ fn a_suite_this_build_lacks_is_refused() {
     }
 }
 
-/// A reader pins a Veil's suite with its identity, and refuses the Veil under
-/// any other. The suite byte is hashed into the identity, so only a forgery
-/// under another suite's hash could present the same identity there.
+/// An address states the suite of the identity it names, and a reader pins
+/// that suite with the identity. A build without the suite cannot check the
+/// Veil, and says so.
 #[test]
-fn a_pinned_veil_is_refused_under_another_suite() {
+fn an_identity_is_pinned_with_its_suite() {
     let host = MemoryHost::new();
     let (a, mut b, _) = veil_with_a_reader(&host);
+    assert_eq!(a.address().suite, SUITE);
+    assert_eq!(Address::parse(&a.address().to_string()).unwrap(), a.address());
     open(&host, &mut b, Target::Address(a.address())).unwrap();
     let (keyring, _) = b.reader_parts();
     assert_eq!(keyring.veil(&a.identity()).unwrap().suite, Some(SUITE.byte()));
 
-    // As if the Veil had been pinned under another suite than it is served
-    // under now.
+    // An address whose suite byte this build does not have, with a correct
+    // checksum over it.
+    const UNKNOWN: u8 = 0x03;
+    let mut body = vec![UNKNOWN];
+    body.extend_from_slice(&a.identity().0);
+    let checksum = format_hash(&[label::ADDRESS_CHECKSUM.as_bytes(), &body]);
+    body.extend_from_slice(&checksum[..4]);
+    let written = format!("veil:{}@did:plc:a", data_encoding::BASE32_NOPAD.encode(&body).to_ascii_lowercase());
+    assert_eq!(Address::parse(&written), Err(Error::UnsupportedSuite(UNKNOWN)));
+
+    // As if the Veil had been pinned by a build with a suite this one lacks.
     let elsewhere = SUITE.byte() ^ 0x40;
     keyring.veil_mut(&a.identity()).suite = Some(elsewhere);
-    match open(&host, &mut b, Target::Address(a.address())) {
-        Err(ClientError::SuiteChanged { pinned, served }) => assert_eq!((pinned, served), (elsewhere, SUITE.byte())),
-        other => panic!("expected SuiteChanged, got {:?}", other.err()),
+    for target in
+        [Target::Address(a.address()), Target::Pinned(a.identity()), Target::UnverifiedDid("did:plc:a".into())]
+    {
+        match open(&host, &mut b, target) {
+            Err(ClientError::Core(Error::UnsupportedSuite(suite))) => assert_eq!(suite, elsewhere),
+            other => panic!("expected UnsupportedSuite, got {:?}", other.err()),
+        }
     }
 
     // An entry from before the suite was recorded is pinned at the next visit.
@@ -215,8 +232,8 @@ mod two_suites {
     use veil_client::host::{Host, Repo, Write};
     use veil_core::delivery::{Delivery, KeyEntry};
     use veil_core::head::{Head, Index};
-    use veil_core::kdf::label;
-    use veil_core::keys::SigningKey;
+    use veil_core::keyrecord::{KeyRecord, Predecessor, Succession, succession_message};
+    use veil_core::keys::{DecryptionKey, SigningKey};
     use veil_core::lock::lock;
     use veil_core::pair::granted_pair_key;
     use veil_core::seal::{Part, Position, SealedBox};
@@ -264,16 +281,16 @@ mod two_suites {
             assert_ne!(Delivery::rkey(suite, &key, &owner), Delivery::rkey(other, &key, &owner));
             // A delivery record, through its JSON form.
             let delivery = Delivery { keys: vec![KeyEntry { kind: kind::CIRCLE, key: [9; 32] }] };
-            let (rkey, record) = delivery.seal(suite, &key, &owner, &mut OsRng).unwrap();
-            let json = Record::Delivery(record).to_json();
+            let (rkey, record) = delivery.seal(&ns(), suite, &key, &owner, &mut OsRng).unwrap();
+            let json = Record::Delivery(record).to_json(&ns());
             assert_eq!(json["suite"], suite.byte());
-            let Record::Delivery(mut read) = Record::from_json(&nsid::delivery(), &json).unwrap() else {
+            let Record::Delivery(mut read) = Record::from_json(&ns(), &nsid::delivery(), &json).unwrap() else {
                 unreachable!()
             };
-            assert_eq!(Delivery::open(&read, &key, &owner, &rkey).unwrap(), delivery);
+            assert_eq!(Delivery::open(&ns(), &read, &key, &owner, &rkey).unwrap(), delivery);
             // The same bytes relabelled as the other suite do not open.
             read.suite = other;
-            assert!(Delivery::open(&read, &key, &owner, &rkey).is_err());
+            assert!(Delivery::open(&ns(), &read, &key, &owner, &rkey).is_err());
         }
     }
 
@@ -292,7 +309,7 @@ mod two_suites {
         let collections = [nsid::key(), nsid::keyring(), nsid::grant(), nsid::delivery(), nsid::sealed()];
         for collection in collections {
             for (rkey, json) in host.list_records(did, &collection).unwrap() {
-                index.put(&collection, &rkey, Record::from_json(&collection, &json).unwrap().hash(SUITE));
+                index.put(&collection, &rkey, Record::from_json(&ns(), &collection, &json).unwrap().hash(SUITE));
             }
         }
         let (collection, rkey, record) = extra;
@@ -301,8 +318,12 @@ mod two_suites {
         let signed = head(Head::create(sk, counter, did, &index, Some(blob), &mut OsRng), &index);
         repo.apply_writes(
             &[
-                Write::Create { collection, rkey, value: record.to_json() },
-                Write::Update { collection: nsid::head(), rkey: "self".into(), value: Record::Head(signed).to_json() },
+                Write::Create { collection, rkey, value: record.to_json(&ns()) },
+                Write::Update {
+                    collection: nsid::head(),
+                    rkey: "self".into(),
+                    value: Record::Head(signed).to_json(&ns()),
+                },
             ],
             None,
         )
@@ -366,7 +387,7 @@ mod two_suites {
             for path in index.entries.keys() {
                 let json = host.get_record("did:plc:a", &path.collection, &path.rkey).unwrap();
                 let record = match json {
-                    Some(json) => Record::from_json(&path.collection, &json).unwrap(),
+                    Some(json) => Record::from_json(&ns(), &path.collection, &json).unwrap(),
                     None => Record::Link(veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:x".into() }),
                 };
                 other_index.put(&path.collection, &path.rkey, record.hash(other));
@@ -390,7 +411,104 @@ mod two_suites {
             Err(ClientError::Invalid(why)) => assert!(why.contains("the head is of suite"), "{why}"),
             other => panic!("expected a suite mismatch, got {:?}", other.err()),
         }
-        assert!(fetch_reader_key(&host, &a.address()).is_err());
+        assert!(fetch_reader_key(&host, &ns(), &a.address()).is_err());
+    }
+
+    /// The suite an identity belongs to is part of what names a Veil. The suite
+    /// byte is hashed into the identity, so the same identity as a key of
+    /// another suite can only be a forgery made with that suite's hash. A
+    /// reader refuses it at first contact, where the suite comes from the
+    /// address, and afterwards, where it comes from the keyring.
+    #[test]
+    fn an_identity_is_refused_as_a_key_of_another_suite() {
+        let (one, two) = suites();
+        let other = if SUITE == one { two } else { one };
+        let host = MemoryHost::new();
+        let (a, mut b, _) = veil_with_a_reader(&host);
+        let mismatch = Error::SuiteMismatch { expected: other.byte(), found: SUITE.byte() };
+        let refused = |r: Result<Opened>| matches!(r, Err(ClientError::Core(e)) if e == mismatch);
+
+        // First contact, from an address that gives the Veil's identity as an
+        // identity of the other suite.
+        let address = Address::new(other, a.identity(), Some("did:plc:a".into()));
+        assert_eq!(Address::parse(&address.to_string()).unwrap(), address);
+        assert_ne!(address.to_string(), a.address().to_string());
+        assert!(matches!(fetch_reader_key(&host, &ns(), &address), Err(ClientError::Core(e)) if e == mismatch));
+        let mut c = veil(&host, "did:plc:c");
+        assert!(refused(open(&host, &mut c, Target::Address(address))));
+        assert!(c.keyring().veil(&a.identity()).is_none(), "nothing is pinned from a refused key record");
+
+        // Later visits, by a reader whose keyring pinned it under the other suite.
+        open(&host, &mut b, Target::Address(a.address())).unwrap();
+        b.reader_parts().0.veil_mut(&a.identity()).suite = Some(other.byte());
+        assert!(refused(open(&host, &mut b, Target::Address(a.address()))));
+        assert!(refused(open(&host, &mut b, Target::Pinned(a.identity()))));
+        assert!(refused(open(&host, &mut b, Target::UnverifiedDid("did:plc:a".into()))));
+        b.reader_parts().0.veil_mut(&a.identity()).suite = Some(SUITE.byte());
+        open(&host, &mut b, Target::Pinned(a.identity())).unwrap();
+    }
+
+    /// A succession can lead from a key of one suite to a key of another: each
+    /// key in the chain carries its suite, is hashed with that suite's hash,
+    /// and signs with that suite's scheme. Nothing makes such a succession
+    /// yet. This is the format a later release needs in order to move a Veil
+    /// to a new suite without losing the readers who pinned it.
+    #[test]
+    fn a_succession_chain_can_cross_suites() {
+        let (one, two) = suites();
+        let other = if SUITE == one { two } else { one };
+        let (old_sk, new_sk) = (SigningKey::generate(&mut OsRng), SigningKey::generate(&mut OsRng));
+        let dk = DecryptionKey::generate(&mut OsRng);
+        // The old key is a key of the other suite. The two test suites share
+        // a signature scheme, so `sign` makes that suite's signature.
+        let old_id = old_sk.verification_key().identity(other);
+        let new_id = new_sk.identity();
+        assert_ne!(old_id, old_sk.identity(), "one key is a different identity under each suite");
+        let link = |own: SuiteId, next: SuiteId| Predecessor {
+            suite: own,
+            verification_key: old_sk.verification_key().0.clone(),
+            signature: old_sk.sign(
+                label::SIG_SUCCESSION,
+                &succession_message(own, next, &new_sk.verification_key().0),
+                &mut OsRng,
+            ),
+        };
+        let record_with =
+            |link: Predecessor| KeyRecord::create(&new_sk, dk.encryption_key(), 0, vec![link], &mut OsRng);
+        let record = record_with(link(other, SUITE));
+        record.verify_self().unwrap();
+        assert_eq!((record.root_identity(), record.identity()), (old_id, new_id));
+        let json = Record::Key(record.clone()).to_json(&ns());
+        assert_eq!(json["predecessors"][0]["suite"], other.byte());
+        assert_eq!(Record::from_json(&ns(), &nsid::key(), &json).unwrap(), Record::Key(record.clone()));
+
+        // A reader who pinned the old identity, under its suite, follows the
+        // succession to the new one.
+        let followed = record.verify_against(&old_id, Some(other)).unwrap();
+        assert_eq!((followed.identity, followed.suite, followed.root), (new_id, SUITE, old_id));
+        assert_eq!(followed.successions, vec![Succession { from: old_id, to: new_id }]);
+        assert!(record.verify_against(&new_id, Some(SUITE)).unwrap().successions.is_empty());
+
+        // Each identity only as a key of its own suite.
+        let as_suite = |id, suite: SuiteId| record.verify_against(id, Some(suite)).err();
+        assert_eq!(
+            as_suite(&old_id, SUITE),
+            Some(Error::SuiteMismatch { expected: SUITE.byte(), found: other.byte() })
+        );
+        assert_eq!(
+            as_suite(&new_id, other),
+            Some(Error::SuiteMismatch { expected: other.byte(), found: SUITE.byte() })
+        );
+        assert_eq!(record.verify_against(&old_sk.identity(), None).err(), Some(Error::IdentityMismatch));
+
+        // The old key signed its own suite and its successor's. A record that
+        // gives either differently does not verify, although the record's own
+        // signature is good.
+        let mut relabelled = link(other, SUITE);
+        relabelled.suite = SUITE;
+        assert_eq!(record_with(relabelled).verify_self(), Err(Error::BadSignature));
+        assert_eq!(record_with(link(other, other)).verify_self(), Err(Error::BadSignature));
+        assert_eq!(record_with(link(SUITE, SUITE)).verify_self(), Ok(()));
     }
 
     /// An owner grants only to readers whose keys are of the suite it writes.
@@ -400,7 +518,7 @@ mod two_suites {
         let other = if SUITE == one { two } else { one };
         let host = MemoryHost::new();
         let (mut a, b, _) = veil_with_a_reader(&host);
-        let mut key = fetch_reader_key(&host, &b.address()).unwrap();
+        let mut key = fetch_reader_key(&host, &ns(), &b.address()).unwrap();
         assert_eq!(key.suite, SUITE);
         key.suite = other;
         key.id = Identity([5; 48]);

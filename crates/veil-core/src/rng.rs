@@ -1,6 +1,7 @@
 //! Randomness. Every function that needs randomness takes `&mut impl Rng`, so
 //! tests and test vectors can supply a deterministic generator.
 
+/// A source of random bytes. [`OsRng`] is the one to use.
 pub trait Rng {
     /// Fills `out` with random bytes.
     fn fill(&mut self, out: &mut [u8]);

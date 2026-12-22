@@ -9,9 +9,10 @@ use veil_core::keyring::{KdfParams, Keyring};
 use veil_core::keys::DecryptionKey;
 use veil_core::lock::lock;
 use veil_core::record::Record;
-use veil_core::{Address, Identity, OsRng, SUITE, nsid};
+use veil_core::{Address, Identity, OsRng, SUITE};
 use veil_tests::TestRng;
 use veil_tests::memory::{MemoryHost, MemoryRepo};
+use veil_tests::{ns, nsid};
 
 type TestOwner = Owner<MemoryRepo, OsRng>;
 
@@ -22,7 +23,7 @@ fn store() -> KeyringStore {
 
 /// Creates a Veil in a new repository on `host`.
 fn veil(host: &MemoryHost, did: &str) -> TestOwner {
-    Owner::create(host.create_repo(did), OsRng, store()).unwrap()
+    Owner::create(&ns(), host.create_repo(did), OsRng, store()).unwrap()
 }
 
 /// Opens `target` as `reader`, with default options.
@@ -40,7 +41,7 @@ fn contents(o: &Opened) -> Vec<String> {
 
 /// Fetches `reader`'s key record and adds them as a reader of `owner`.
 fn grant(host: &MemoryHost, owner: &mut TestOwner, reader: &TestOwner) -> veil_core::ReaderId {
-    let rk = fetch_reader_key(host, &reader.address()).unwrap();
+    let rk = fetch_reader_key(host, &ns(), &reader.address()).unwrap();
     owner.add_reader(&rk).unwrap();
     rk.id
 }
@@ -217,7 +218,7 @@ fn audience_key(owner: &TestOwner, id: AudienceId) -> [u8; 32] {
 /// Returns whether a sealed record, as the host holds it, is locked by `key` alone.
 fn locked_by(host: &MemoryHost, did: &str, rkey: &str, key: &[u8; 32]) -> bool {
     let json = host.get_record(did, &nsid::sealed(), rkey).unwrap().unwrap();
-    let Record::Sealed(s) = Record::from_json(&nsid::sealed(), &json).unwrap() else { unreachable!() };
+    let Record::Sealed(s) = Record::from_json(&ns(), &nsid::sealed(), &json).unwrap() else { unreachable!() };
     s.sealed.matches(SUITE, &lock(SUITE, &[key]).unwrap())
 }
 
@@ -342,7 +343,7 @@ fn ending_a_match_takes_back_what_it_admitted_without_being_told() {
     let mut keyring = a.keyring().clone();
     let entry = keyring.audiences.iter_mut().find(|x| x.id.0 == earlier.0).unwrap();
     entry.members[0].tie = None;
-    let mut a = Owner::load(host.repo("did:plc:a"), OsRng, keyring, KeyringStore::Elsewhere).unwrap();
+    let mut a = Owner::load(&ns(), host.repo("did:plc:a"), OsRng, keyring, KeyringStore::Elsewhere).unwrap();
 
     a.end_match(&b.root()).unwrap();
     a.commit().unwrap();
@@ -455,7 +456,7 @@ fn hostile_host() {
     host.serve_stale("did:plc:a", None);
 
     // A locator that leads to a different Veil is rejected, not followed.
-    let wrong = Address::new(a.identity(), Some("did:plc:b".into()));
+    let wrong = Address::new(SUITE, a.identity(), Some("did:plc:b".into()));
     assert!(matches!(open(&host, &mut c, Target::Address(wrong)), Err(ClientError::WrongVeil)));
 
     // A head signed by another Veil's key is rejected.
@@ -474,7 +475,8 @@ fn mirrors_and_unverified_dids() {
     a.publish(&[KeyRef::Reader(bid)], b"hi", &[]).unwrap();
     a.commit().unwrap();
     host.mirror("did:plc:a", "did:plc:mirror");
-    let o = open(&host, &mut b, Target::Address(Address::new(a.identity(), Some("did:plc:mirror".into())))).unwrap();
+    let o =
+        open(&host, &mut b, Target::Address(Address::new(SUITE, a.identity(), Some("did:plc:mirror".into())))).unwrap();
     assert!(o.verified && o.mirror);
     assert_eq!(contents(&o), ["hi"]);
     let mut c = veil(&host, "did:plc:c");
@@ -526,8 +528,8 @@ fn succession_and_key_rotation() {
     )
     .unwrap();
     host.mirror("did:plc:a", "did:plc:thief");
-    host.tamper("did:plc:thief", &nsid::key(), "self", |v| *v = veil_core::record::Record::Key(forged).to_json());
-    let r = open(&host, &mut b, Target::Address(Address::new(old_id, Some("did:plc:thief".into()))));
+    host.tamper("did:plc:thief", &nsid::key(), "self", |v| *v = veil_core::record::Record::Key(forged).to_json(&ns()));
+    let r = open(&host, &mut b, Target::Address(Address::new(SUITE, old_id, Some("did:plc:thief".into()))));
     assert!(matches!(r, Err(ClientError::Core(veil_core::Error::SuccessionConflict))), "{:?}", r.err());
 
     // A new reader can still be granted under the rotated encryption key.
@@ -559,7 +561,7 @@ fn restore_from_passphrase_and_multi_device() {
 
     // Every device is lost. Restore from the repository and the passphrase.
     drop(a);
-    let (mut a2, summary) = Owner::restore(host.repo("did:plc:a"), OsRng, &identity, b"pass").unwrap();
+    let (mut a2, summary) = Owner::restore(&ns(), host.repo("did:plc:a"), OsRng, &identity, b"pass").unwrap();
     assert_eq!(summary.len(), 1);
     assert_eq!(summary[0].label, "friends");
     assert_eq!(summary[0].members.len(), 2);
@@ -570,14 +572,14 @@ fn restore_from_passphrase_and_multi_device() {
     let oc = open(&host, &mut c, Target::Address(a2.address())).unwrap();
     assert_eq!(contents(&oc), ["post"]);
     assert_ne!(c.keyring().veil(&identity).unwrap().audience_keys[0].key.0, old_key);
-    assert!(Owner::restore(host.repo("did:plc:a"), OsRng, &identity, b"wrong").is_err());
+    assert!(Owner::restore(&ns(), host.repo("did:plc:a"), OsRng, &identity, b"wrong").is_err());
 
     // A second device with an older local keyring adopts the newer stored one.
     let stale = a2.keyring().clone();
     a2.publish(&[KeyRef::Audience(summary[0].id)], b"newer", &[]).unwrap();
     a2.commit().unwrap();
-    let store = KeyringStore::from_repo(&host.repo("did:plc:a"), &identity, b"pass").unwrap();
-    let a3 = Owner::load(host.repo("did:plc:a"), OsRng, stale, store).unwrap();
+    let store = KeyringStore::from_repo(&ns(), &host.repo("did:plc:a"), &identity, b"pass").unwrap();
+    let a3 = Owner::load(&ns(), host.repo("did:plc:a"), OsRng, stale, store).unwrap();
     assert_eq!(a3.keyring().counter, a2.keyring().counter);
     // A holder never accepts a head older than its keyring.
     let snap = host.snapshot("did:plc:a");
@@ -585,7 +587,7 @@ fn restore_from_passphrase_and_multi_device() {
     a2.commit().unwrap();
     let current = a2.keyring().clone();
     host.serve_stale("did:plc:a", Some(snap));
-    assert!(Owner::load(host.repo("did:plc:a"), OsRng, current, KeyringStore::Elsewhere).is_err());
+    assert!(Owner::load(&ns(), host.repo("did:plc:a"), OsRng, current, KeyringStore::Elsewhere).is_err());
     host.serve_stale("did:plc:a", None);
 }
 
@@ -594,7 +596,7 @@ fn concurrent_writers_conflict() {
     let host = MemoryHost::new();
     let mut a = veil(&host, "did:plc:a");
     let kr = a.keyring().clone();
-    let mut a2 = Owner::load(host.repo("did:plc:a"), OsRng, kr, KeyringStore::Elsewhere).unwrap();
+    let mut a2 = Owner::load(&ns(), host.repo("did:plc:a"), OsRng, kr, KeyringStore::Elsewhere).unwrap();
     let circle1 = a.create_audience(kind::CIRCLE, "x");
     a.publish(&[KeyRef::Audience(circle1)], b"from device 1", &[]).unwrap();
     a.commit().unwrap();
@@ -646,7 +648,7 @@ fn fetch_one_delivery_and_stop_if_unchanged() {
     a.publish(&[KeyRef::Audience(circle)], b"x", &[]).unwrap();
     a.commit().unwrap();
     let (kr, me) = b.reader_parts();
-    let opts = OpenOptions { fetch_one_delivery: true, stop_if_unchanged: true };
+    let opts = OpenOptions { fetch_one_delivery: true, stop_if_unchanged: true, ..Default::default() };
     let o = open_veil(&host, kr, &me, &Target::Address(a.address()), &opts).unwrap();
     assert_eq!(contents(&o), ["x"]);
     let o = open_veil(&host, kr, &me, &Target::Address(a.address()), &opts).unwrap();
@@ -662,17 +664,24 @@ fn links() {
     a.link_public(&social).unwrap();
     a.commit().unwrap();
     let (kr, me) = b.reader_parts();
-    assert_eq!(check_link(&host, kr, &me, "did:plc:social", None).unwrap(), LinkStatus::Confirmed(a.address()));
+    assert_eq!(check_link(&host, &ns(), kr, &me, "did:plc:social", None).unwrap(), LinkStatus::Confirmed(a.address()));
     // Another account points at A's Veil, and A has not acknowledged it.
     let liar = host.create_repo("did:plc:liar");
     let ptr =
         veil_core::record::Record::Link(veil_core::link::LinkRecord::PublicPointer { veil: a.address().to_string() });
     liar.apply_writes(
-        &[veil_client::host::Write::Create { collection: nsid::link(), rkey: "self".into(), value: ptr.to_json() }],
+        &[veil_client::host::Write::Create {
+            collection: nsid::link(),
+            rkey: "self".into(),
+            value: ptr.to_json(&ns()),
+        }],
         None,
     )
     .unwrap();
-    assert_eq!(check_link(&host, kr, &me, "did:plc:liar", None).unwrap(), LinkStatus::Unacknowledged(a.address()));
+    assert_eq!(
+        check_link(&host, &ns(), kr, &me, "did:plc:liar", None).unwrap(),
+        LinkStatus::Unacknowledged(a.address())
+    );
 
     // Private link, visible to one circle.
     let circle = a.create_audience(kind::CIRCLE, "c");
@@ -683,21 +692,22 @@ fn links() {
     a.commit().unwrap();
     let (kr, me) = b.reader_parts();
     assert_eq!(
-        check_link(&host, kr, &me, "did:plc:other", Some(&a.address())).unwrap(),
+        check_link(&host, &ns(), kr, &me, "did:plc:other", Some(&a.address())).unwrap(),
         LinkStatus::Confirmed(a.address())
     );
     let mut c = veil(&host, "did:plc:c");
     let (kr, me) = c.reader_parts();
-    assert_eq!(check_link(&host, kr, &me, "did:plc:other", Some(&a.address())).unwrap(), LinkStatus::Private);
+    assert_eq!(check_link(&host, &ns(), kr, &me, "did:plc:other", Some(&a.address())).unwrap(), LinkStatus::Private);
 }
 
 /// Two Veils created from the same test RNG seed get the same identity.
 #[test]
 fn deterministic_rng_is_test_only_but_works() {
     let host = MemoryHost::new();
-    let a = Owner::create(host.create_repo("did:plc:t"), TestRng::new(b"x"), KeyringStore::Elsewhere).unwrap();
+    let a = Owner::create(&ns(), host.create_repo("did:plc:t"), TestRng::new(b"x"), KeyringStore::Elsewhere).unwrap();
     let b =
-        Owner::create(MemoryHost::new().create_repo("did:plc:t"), TestRng::new(b"x"), KeyringStore::Elsewhere).unwrap();
+        Owner::create(&ns(), MemoryHost::new().create_repo("did:plc:t"), TestRng::new(b"x"), KeyringStore::Elsewhere)
+            .unwrap();
     assert_eq!(a.identity(), b.identity());
 }
 
@@ -716,6 +726,6 @@ fn a_corrupt_catalog_entry_is_an_error() {
     let mut corrupt = a.keyring().clone();
     let entry = corrupt.catalog.iter_mut().find(|c| c.rkey == rkey).unwrap();
     entry.lock[0].kind = 99;
-    let a2 = Owner::load(host.repo("did:plc:a"), OsRng, corrupt, KeyringStore::Elsewhere).unwrap();
+    let a2 = Owner::load(&ns(), host.repo("did:plc:a"), OsRng, corrupt, KeyringStore::Elsewhere).unwrap();
     assert!(a2.catalog_lock(&rkey).is_err());
 }

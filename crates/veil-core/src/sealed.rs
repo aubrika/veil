@@ -32,7 +32,9 @@ pub fn size_class(sizes: &[usize], content_len: usize) -> Result<usize> {
 /// An atproto blob reference. Veil blobs are always application/octet-stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlobRef {
+    /// The blob's CID.
     pub cid: String,
+    /// Its length in bytes.
     pub size: u64,
 }
 
@@ -40,16 +42,22 @@ pub struct BlobRef {
 /// to open the blob.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedBlobRef {
+    /// Where the sealed blob is.
     pub blob: BlobRef,
+    /// The sealed blob's salt.
     pub salt: [u8; SALT_LEN],
+    /// The sealed blob's commitment.
     pub commitment: [u8; COMMITMENT_LEN],
 }
 
 /// A `<ns>.sealed` record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedRecord {
+    /// The suite the record and its blobs are sealed under.
     pub suite: SuiteId,
+    /// The sealed content.
     pub sealed: SealedBox,
+    /// The record's blobs, in order.
     pub blobs: Vec<SealedBlobRef>,
 }
 
@@ -224,7 +232,9 @@ pub fn open_slotted(lock: &[u8; 32], pos: &Position, sealed: &SealedBox) -> Resu
 
 /// A sealed record's plaintext, in whichever of the two layouts it has.
 pub enum Content {
+    /// Content alone.
     Plain(Zeroizing<Vec<u8>>),
+    /// Content with nested slots.
     Slotted(Slotted),
 }
 
@@ -250,6 +260,7 @@ pub struct OpenedSlot {
     pub slot: usize,
     /// The index, in the `locks` passed to [`open_slots`], of the lock that opened it.
     pub lock: usize,
+    /// The slot's content.
     pub content: Zeroizing<Vec<u8>>,
 }
 

@@ -8,6 +8,9 @@
 //! - [`owner`]: everything a holder does to their own Veil.
 //! - [`reader`]: opening another holder's Veil.
 
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
 pub mod error;
 pub mod host;
 pub mod owner;
@@ -20,4 +23,5 @@ pub use owner::{
     Slot, Slots,
 };
 pub use reader::{LockKey, Me, OpenOptions, Opened, OpenedRecord, OpenedSlot, Target, open_veil};
+pub use veil_core::Namespace;
 pub use veil_core::keyring::Tie;

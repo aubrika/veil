@@ -61,19 +61,24 @@
     "predecessor": {
       "type": "object",
       "required": [
+        "suite",
         "verificationKey",
         "signature"
       ],
       "properties": {
+        "suite": {
+          "type": "integer",
+          "description": "The suite this key belongs to. Its identity is that suite's hash of (suite || key), and its signature is checked with that suite's scheme."
+        },
         "verificationKey": {
           "type": "bytes",
-          "description": "A previous verification key.",
+          "description": "A previous verification key. The sizes given are suite 1's.",
           "minLength": 2592,
           "maxLength": 2592
         },
         "signature": {
           "type": "bytes",
-          "description": "Its signature (context 'veil/succession/v1') over the next verification key in the chain.",
+          "description": "Its signature (context 'veil/succession/v1') over its own suite, the next key's suite and the next verification key in the chain.",
           "minLength": 4627,
           "maxLength": 4627
         }

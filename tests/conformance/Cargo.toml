@@ -4,10 +4,12 @@ description = "Generates and checks Veil test vectors."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
 veil-core.workspace = true
 veil-tests.workspace = true
 serde_json.workspace = true
+data-encoding.workspace = true
 hex.workspace = true

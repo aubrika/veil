@@ -5,6 +5,10 @@
 //! chain of previous verification keys, oldest first, each with that key's
 //! signature over the next key. A reader who pinned any identity in the chain
 //! can follow it to the current one.
+//!
+//! Each key in the chain has its own suite byte, so a succession can lead
+//! from a key of one suite to a key of another. That is how a Veil moves to
+//! a new suite and keeps the readers who pinned it under the old one.
 
 use crate::codec::Writer;
 use crate::kdf::label;
@@ -15,55 +19,83 @@ use crate::{Error, Identity, Result, Rng};
 /// A previous signing key in the succession chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Predecessor {
+    /// The suite this key belongs to. Its identity is that suite's hash, and
+    /// its signature is checked with that suite's scheme.
+    pub suite: SuiteId,
+    /// The key.
     pub verification_key: Vec<u8>,
-    /// Signature by this predecessor over the next key in the chain.
+    /// This key's signature over the key that followed it.
     pub signature: Vec<u8>,
 }
 
 /// A `<ns>.key` record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyRecord {
+    /// The suite of the current keys.
     pub suite: SuiteId,
+    /// The current verification key. Its hash is the Veil's current identity.
     pub verification_key: Vec<u8>,
+    /// The key that grants to this Veil's holder are sealed to.
     pub encryption_key: Vec<u8>,
-    /// Rises when the encryption key is replaced. Starts at 0 for each new
-    /// signing key.
+    /// Rises each time the encryption key is replaced.
     pub seq: u64,
-    /// Previous signing keys, oldest first.
+    /// Earlier signing keys, oldest first.
     pub predecessors: Vec<Predecessor>,
+    /// The current signing key's signature over every other field.
     pub signature: Vec<u8>,
 }
 
 /// What a reader learns from checking a key record against a pinned identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedKey {
+    /// The current identity, and the suite it belongs to.
     pub identity: Identity,
-    /// See [`KeyRecord::root_identity`].
+    /// The suite of the current identity and keys.
+    pub suite: SuiteId,
+    /// The first identity in the succession chain.
     pub root: Identity,
+    /// The current verification key.
     pub verification_key: VerificationKey,
+    /// The current encryption key.
     pub encryption_key: EncryptionKey,
+    /// The key record's sequence number.
     pub seq: u64,
-    /// Successions followed from the pinned identity, in order.
+    /// The successions from the pinned identity to the current one.
     pub successions: Vec<Succession>,
 }
 
 /// One signing-key succession: the holder of `from` signed over to `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Succession {
+    /// The identity that signed.
     pub from: Identity,
+    /// The identity it signed over to.
     pub to: Identity,
 }
 
-fn succession_message(suite: SuiteId, next_vk: &[u8]) -> Vec<u8> {
+/// What a key signs to name its successor: its own suite, and the successor's
+/// suite and verification key.
+pub fn succession_message(suite: SuiteId, next_suite: SuiteId, next_vk: &[u8]) -> Vec<u8> {
     let mut w = Writer::tagged("veil/succession-message/v1");
-    w.u8(suite.byte()).bytes(next_vk);
+    w.u8(suite.byte()).u8(next_suite.byte()).bytes(next_vk);
     w.finish()
 }
 
 impl KeyRecord {
-    /// The identity of the current signing key.
+    /// The current identity: the hash of this record's suite and verification key.
     pub fn identity(&self) -> Identity {
         Identity::of_verification_key(self.suite, &self.verification_key)
+    }
+
+    /// Every key in the record, oldest first and ending with the current one:
+    /// its suite, its identity and its verification key.
+    fn chain(&self) -> Vec<(SuiteId, Identity, &[u8])> {
+        self.predecessors
+            .iter()
+            .map(|p| (p.suite, p.verification_key.as_slice()))
+            .chain([(self.suite, self.verification_key.as_slice())])
+            .map(|(suite, vk)| (suite, Identity::of_verification_key(suite, vk), vk))
+            .collect()
     }
 
     /// The first identity in the succession chain. Derivations and associated
@@ -73,30 +105,28 @@ impl KeyRecord {
     /// This reads the record as written. Only a record that has passed
     /// [`verify_self`](Self::verify_self) proves the root it names.
     pub fn root_identity(&self) -> Identity {
-        self.predecessors
-            .first()
-            .map(|p| Identity::of_verification_key(self.suite, &p.verification_key))
-            .unwrap_or_else(|| self.identity())
+        self.chain()[0].1
     }
 
+    /// The bytes the record's own signature covers.
     fn signed_bytes(&self) -> Vec<u8> {
         let mut w = Writer::tagged("veil/key-record/v1");
         w.u8(self.suite.byte()).bytes(&self.verification_key).bytes(&self.encryption_key).u64(self.seq);
         w.u32(self.predecessors.len() as u32);
         for p in &self.predecessors {
-            w.bytes(&p.verification_key).bytes(&p.signature);
+            w.u8(p.suite.byte()).bytes(&p.verification_key).bytes(&p.signature);
         }
         w.finish()
     }
 
-    /// Canonical bytes: everything, including the signature. Hashed into the index.
+    /// The canonical bytes: what is signed, then the signature.
     pub fn canonical(&self) -> Vec<u8> {
         let mut w = Writer(self.signed_bytes());
         w.bytes(&self.signature);
         w.finish()
     }
 
-    /// Builds and self-signs a key record.
+    /// Makes and signs a key record of the suite this build writes.
     pub fn create(
         sk: &SigningKey,
         ek: &EncryptionKey,
@@ -116,7 +146,12 @@ impl KeyRecord {
         r
     }
 
-    /// A key record for `new_sk` that succeeds `old_sk`, whose current record is `old`.
+    /// The record that follows `old` when its signing key is replaced by
+    /// `new_sk`: `old_sk` signs the new key, and the chain grows by one.
+    ///
+    /// Both keys are of the suite this build writes. The format lets a
+    /// succession cross suites, and readers follow one, but making one is not
+    /// built yet.
     pub fn succeed(
         old: &KeyRecord,
         old_sk: &SigningKey,
@@ -124,12 +159,15 @@ impl KeyRecord {
         ek: &EncryptionKey,
         rng: &mut impl Rng,
     ) -> Result<Self> {
+        // The identity includes the suite, so this also checks that `old` is
+        // of the suite `old_sk` signs under.
         if old.identity() != old_sk.identity() {
             return Err(Error::IdentityMismatch);
         }
-        let message = succession_message(SUITE, &new_sk.verification_key().0);
+        let message = succession_message(old.suite, SUITE, &new_sk.verification_key().0);
         let mut chain = old.predecessors.clone();
         chain.push(Predecessor {
+            suite: old.suite,
             verification_key: old.verification_key.clone(),
             signature: old_sk.sign(label::SIG_SUCCESSION, &message, rng),
         });
@@ -147,22 +185,18 @@ impl KeyRecord {
         let vk = VerificationKey::from_bytes(self.suite, &self.verification_key)?;
         EncryptionKey::from_bytes(self.suite, &self.encryption_key)?;
         vk.verify(self.suite, label::SIG_KEY_RECORD, &self.signed_bytes(), &self.signature)?;
-        let mut seen = vec![self.identity()];
-        for (i, p) in self.predecessors.iter().enumerate() {
+        let chain = self.chain();
+        for (i, (suite, id, vk)) in chain.iter().enumerate() {
             // A key that appears twice would make "the identity pinned" ambiguous.
-            let id = Identity::of_verification_key(self.suite, &p.verification_key);
-            if seen.contains(&id) {
+            if chain[..i].iter().any(|(_, earlier, _)| earlier == id) {
                 return Err(Error::Malformed("succession chain repeats a key"));
             }
-            seen.push(id);
-            // Predecessor `i` must have signed the verification key that
-            // comes after it.
-            let next_vk = match self.predecessors.get(i + 1) {
-                Some(next) => &next.verification_key,
-                None => &self.verification_key,
-            };
-            let vk = VerificationKey::from_bytes(self.suite, &p.verification_key)?;
-            vk.verify(self.suite, label::SIG_SUCCESSION, &succession_message(self.suite, next_vk), &p.signature)?;
+            // Each key but the last must have signed the key that comes after
+            // it, under its own suite's scheme.
+            let Some((next_suite, _, next_vk)) = chain.get(i + 1) else { break };
+            let message = succession_message(*suite, *next_suite, next_vk);
+            let signature = &self.predecessors[i].signature;
+            VerificationKey::from_bytes(*suite, vk)?.verify(*suite, label::SIG_SUCCESSION, &message, signature)?;
         }
         Ok(())
     }
@@ -171,17 +205,26 @@ impl KeyRecord {
     /// if its succession chain leads from `pinned` to it. Every link of the
     /// chain has been checked by [`verify_self`](Self::verify_self), so the
     /// root this returns is one the chain proves.
-    pub fn verify_against(&self, pinned: &Identity) -> Result<VerifiedKey> {
+    ///
+    /// `suite` is the suite `pinned` belongs to, if the caller knows it (from
+    /// an address, or from an earlier visit). The key with that identity must
+    /// then be of that suite, or this fails with `SuiteMismatch`. A suite's
+    /// byte is hashed into its identities, so the same identity under another
+    /// suite can only be a forgery made with that suite's hash.
+    pub fn verify_against(&self, pinned: &Identity, suite: Option<SuiteId>) -> Result<VerifiedKey> {
         self.verify_self()?;
-        // Every identity in the chain, oldest first, ending with the current one.
-        let mut ids: Vec<Identity> =
-            self.predecessors.iter().map(|p| Identity::of_verification_key(self.suite, &p.verification_key)).collect();
-        ids.push(self.identity());
-        let start = ids.iter().position(|i| i == pinned).ok_or(Error::IdentityMismatch)?;
-        let successions = ids[start..].windows(2).map(|pair| Succession { from: pair[0], to: pair[1] }).collect();
+        let chain = self.chain();
+        let start = chain.iter().position(|(_, id, _)| id == pinned).ok_or(Error::IdentityMismatch)?;
+        if let Some(expected) = suite
+            && chain[start].0 != expected
+        {
+            return Err(Error::SuiteMismatch { expected: expected.byte(), found: chain[start].0.byte() });
+        }
+        let successions = chain[start..].windows(2).map(|pair| Succession { from: pair[0].1, to: pair[1].1 }).collect();
         Ok(VerifiedKey {
             identity: self.identity(),
-            root: self.root_identity(),
+            suite: self.suite,
+            root: chain[0].1,
             verification_key: VerificationKey(self.verification_key.clone()),
             encryption_key: EncryptionKey(self.encryption_key.clone()),
             seq: self.seq,

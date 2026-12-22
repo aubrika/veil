@@ -1,8 +1,67 @@
 # Veil
 
 Veil is a record format and client library that turns an atproto repository
-into storage only chosen readers can open. This is the **reference build of the
-21 December 2026 specification**, in Rust.
+into storage only chosen readers can open. The host is an ordinary, unmodified
+PDS, which stores and serves records it cannot read. This is the reference
+implementation, in Rust: version 1.0.
+
+> **Status.** Veil 1.0 has not been independently reviewed. It is a foundation
+> to build and test on, not yet something to trust with secrets that matter.
+> [`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md) says what it protects,
+> what it does not, and what is not built.
+
+## Try it
+
+```sh
+cargo run -p veil-tests --example tour
+```
+
+Three people, one circle, and what each of them and the host can see: Alice
+grants Bob and publishes, the host holds only ciphertext, Carol can count
+Alice's records and open none, Bob opens them, Alice removes Bob, and Alice
+restores her Veil from a recovery key. It runs in memory and checks every
+step. The source is
+[`tests/veil-tests/examples/tour.rs`](tests/veil-tests/examples/tour.rs), and
+reads as a first example of the API.
+
+The same tour runs against a real PDS, where it creates three throwaway
+accounts. [`tests/pds`](tests/pds/README.md) starts a local one:
+
+```sh
+VEIL_PDS_URL=http://localhost:PORT cargo run -p veil-tests --example tour
+```
+
+## Documents
+
+| Document | What it is |
+|---|---|
+| [`docs/DESIGN.md`](docs/DESIGN.md) | How Veil works: identities, the head, grants, audiences, locks, slots, the keyring |
+| [`docs/FORMATS.md`](docs/FORMATS.md) | Every encoding, byte for byte: what a second implementation needs |
+| [`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md) | What Veil protects, what it does not, and what is not built |
+| [`SECURITY.md`](SECURITY.md) | How to report a problem |
+| [`CHANGELOG.md`](CHANGELOG.md) | What changed in each release |
+
+API documentation: `cargo doc --workspace --no-deps --open`.
+
+## Using it
+
+Veil is not on crates.io. Depend on a release tag:
+
+```toml
+[dependencies]
+veil-client = { git = "https://github.com/aubrika/veil", tag = "v1.0.0" }
+veil-core = { git = "https://github.com/aubrika/veil", tag = "v1.0.0" }
+```
+
+It builds with stable Rust (1.97 when 1.0 was released) and has no `unsafe`
+code of its own. The client is blocking. A caller gives it the address of a
+PDS: it does not resolve handles or DIDs.
+
+**No compatibility promise.** 1.0 is the first tagged release, not a
+commitment to stability. Neither the record formats nor the Rust API are
+promised to stay compatible from one release to the next, and a later release
+may be unable to read what this one writes. Pin a tag, and read
+`CHANGELOG.md` before moving to another.
 
 ## Layout
 
@@ -13,14 +72,14 @@ What a client needs:
 | `crates/veil-core` | Record formats and cryptography. No I/O |
 | `crates/veil-core/src/suite` | The only directory that names an algorithm. `fusebox.rs` defines suite 1 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384) and picks the suite a build writes |
 | `crates/veil-client` | Owner and reader flows over any host, and an XRPC host for any PDS |
-| `lexicons` | The seven record lexicons, under the placeholder namespace `dev.example` |
-| `docs/FORMATS.md` | Byte-level encodings |
+| `lexicons` | The seven record lexicons, written for the placeholder namespace `dev.example` (see [`lexicons/README.md`](lexicons/README.md)) |
+| `docs/` | The design, the byte-level encodings and the security model |
 
 Testing and verification, under `tests/`:
 
 | Path | What it is |
 |---|---|
-| `tests/veil-tests` | Test helpers (a deterministic `TestRng`, an in-memory host that can be made hostile) and the core, flow and real-PDS tests |
+| `tests/veil-tests` | Test helpers (a deterministic `TestRng`, an in-memory host that can be made hostile), the tests, and the tour |
 | `tests/conformance` | Generates and checks the test vectors |
 | `tests/vectors/suite1.json` | Suite 1 test vectors |
 | `tests/conformance-ts` | A second, independent check of the vectors in strict TypeScript (noble, panva/hpke) |
@@ -32,6 +91,8 @@ Testing and verification, under `tests/`:
 cargo test                                                # core, flow and vector tests
 cargo run -p veil-conformance -- check tests/vectors/suite1.json
 (cd tests/conformance-ts && npm install && npm run check) # independent check (Node 22.18+)
+cargo run -p veil-tests --example tour                    # the tour above
+VEIL_HOSTILE_ROUNDS=20000 cargo test -p veil-tests --test hostile   # a longer run of the hostile-host test
 ```
 
 To test against a real PDS, see [`tests/pds/README.md`](tests/pds/README.md).
@@ -47,32 +108,53 @@ A test-only second suite (SHA3-384, XChaCha20-Poly1305) checks that this holds:
 
 ```sh
 cargo test -p veil-tests --features swap-read --test swap                   # one build reads two suites
-cargo test -p veil-tests --features swap --test swap --test flows --test review --test slots   # every flow on the other suite
+cargo test -p veil-tests --features swap --test swap --test flows --test review --test slots --test namespace --test hostile   # every flow on the other suite
 ```
 
-A swap does not move a holder's existing keys or records to the new suite. A
-key record cannot yet name a predecessor of another suite, and an address does
-not yet say which suite its identity belongs to, so that move needs format
-changes that are not made yet.
+A swap does not move a holder's existing keys or records to the new suite.
+The format has what that move needs: an address says which suite its identity
+belongs to, and each key in a key record's succession chain carries its own
+suite, so a key of one suite can sign over to a key of another. Readers follow
+such a succession. Nothing makes one yet.
 
 ## A sketch of the API
 
 ```rust
-use veil_client::{Owner, KeyRef, KeyringStore, Tie, open_veil, Target, OpenOptions};
+use veil_client::{Namespace, Owner, KeyRef, KeyringStore, Tie, open_veil, Target, OpenOptions};
 use veil_client::reader::fetch_reader_key;
 
+// The namespace of the Veil's collections. An owner and its readers use the same one.
+let ns = Namespace::placeholder();
+
 // Owner: create a Veil, a circle, grant a reader, publish under the circle.
-let mut alice = Owner::create(repo, OsRng, KeyringStore::from_passphrase(pass, kdf)?)?;
+let mut alice = Owner::create(&ns, repo, OsRng, KeyringStore::from_passphrase(pass, kdf)?)?;
 let friends = alice.create_audience(kind::CIRCLE, "friends");
-let bob = fetch_reader_key(&host, &bob_address)?;
+let bob = fetch_reader_key(&host, &ns, &bob_address)?;
 alice.add_reader(&bob)?;
 alice.admit(&bob.id, friends, Tie::Grant)?;
 alice.publish(&[KeyRef::Audience(friends)], b"hello", &[])?;
 alice.commit()?;
 
 // Reader: open Alice's Veil by address.
-let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address), &OpenOptions::default())?;
+let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address), &OpenOptions::in_namespace(&ns))?;
 ```
+
+## The namespace
+
+A Veil's records live in seven collections, `<ns>.key`, `<ns>.head` and so on.
+`<ns>` is a value the caller gives: a `Namespace`, passed to the owner's
+constructors, to `fetch_reader_key` and `check_link`, and in `OpenOptions`.
+Nothing is read from a global or from the environment.
+
+`Namespace::placeholder()` is `dev.example`, which nobody holds. It suits
+tests, trials and private networks. Records for other people to rely on belong
+under a domain their publisher controls, as atproto expects of any lexicon:
+`Namespace::new("com.yourdomain.veil")`.
+
+Collection names are signed into the head's index and bound into the
+associated data of everything sealed. A Veil written in one namespace does not
+open or verify in another, and a host cannot present it under another. An
+owner can grant to a reader whose own Veil is in a different namespace.
 
 One record can hold parts under different locks. The record's own lock is
 outermost, and each nested slot has a lock of its own inside it:
@@ -117,16 +199,37 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
   replacement rewrites every record with slots, so which records hold a used
   slot does not show; and a slot is bound to its layout, record and position.
 - **Swap.** No algorithm crate is used outside `suite/`; every record written
-  carries the active suite; a suite a build lacks is refused; a pinned Veil is
-  refused under another suite; with a second
+  carries the active suite; a suite a build lacks is refused, in a record, an
+  address or a keyring's pin; with a second
   suite compiled in, each suite opens only its own ciphertexts, a reader opens
-  one Veil's records of two suites, and a head of another suite than its key
-  record is refused; and every flow and review test passes with the second
+  one Veil's records of two suites, a head of another suite than its key
+  record is refused, an identity is refused as a key of another suite than
+  its address or the keyring gives, and a succession chain that crosses
+  suites verifies key by key; and every flow and review test passes with the second
   suite active.
-- **Review.** One group of tests for each finding of the December 2026 review:
+- **Namespace.** A Veil in a namespace of its own, read by a reader whose own
+  Veil is in another: every record is in that namespace's collections, and
+  loading, restoring and links work there; nothing is found in the wrong
+  namespace; a host's copy of a Veil under another namespace's collection
+  names is refused; and nothing sealed for one namespace opens in another.
+- **Hostile input.** Nothing a host or another Veil's owner can serve makes
+  the library panic: text and bytes given to every parser; a repository with
+  any field of any record or any blob changed; and Veils written by a hostile
+  owner, signed and sealed correctly, with delivery, grant, record, slot,
+  blob, index, head and key record contents no honest owner writes. Each is
+  read every way a reader reads, and loaded, restored and written to as its
+  holder would. All from a seeded generator, so a failure repeats.
+- **Review.** One group of tests for each finding of an internal review in
+  December 2026:
   a key record that claims a root it has no signed succession from, a keyring
   older than the head, a keyring record or key record the head does not cover,
   Argon2id parameters changed by the host, imported audience keys, a write from
   another device between two of this one's, and the 32-key delivery limit.
 - **Real PDS.** Atomic writes, `swapCommit`, blob deletion, more than 200 writes,
   restore, and byte-exact round trips.
+
+## Licence
+
+Code, lexicons and test vectors are under MPL-2.0 (`LICENSE`). The documents,
+which are the Markdown files in this repository, are under CC BY-SA 4.0
+(`docs/LICENSE.md`).

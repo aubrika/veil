@@ -8,6 +8,9 @@
 //! The algorithms are chosen in one file, [`suite::fusebox`]. Suite 1 is
 //! CNSA 2.0: ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384 and HKDF-SHA384.
 
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
 pub mod address;
 pub mod codec;
 pub mod delivery;
@@ -30,5 +33,6 @@ pub mod suite;
 
 pub use address::{Address, Identity, ReaderId};
 pub use error::{Error, Result};
+pub use nsid::Namespace;
 pub use rng::{OsRng, Rng};
 pub use suite::{SUITE, SUITE_1, SuiteId};

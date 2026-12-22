@@ -75,8 +75,11 @@ pub fn commitment(suite: SuiteId, key: &[u8; KEY_LEN], salt: &[u8; SALT_LEN]) ->
 /// Salt, commitment and ciphertext (with tag): one sealed object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedBox {
+    /// Random. With the key it gives the AEAD key, the nonce and the commitment.
     pub salt: [u8; SALT_LEN],
+    /// Lets a holder of the key tell that it is the key, without decrypting.
     pub commitment: [u8; COMMITMENT_LEN],
+    /// The ciphertext, with its tag.
     pub ciphertext: Vec<u8>,
 }
 
@@ -138,14 +141,19 @@ impl SealedBox {
 /// cannot be moved to another Veil, record type, record or slot.
 #[derive(Clone, Debug)]
 pub struct Position<'a> {
+    /// The suite the ciphertext is sealed under.
     pub suite: SuiteId,
+    /// The root identity of the Veil it is in.
     pub author: &'a Identity,
+    /// The full name of its record's collection.
     pub collection: &'a str,
+    /// Its record's key.
     pub rkey: &'a str,
     /// Which ciphertext of the record this is.
     pub part: Part,
 }
 
+/// Which of a record's ciphertexts one is.
 #[derive(Clone, Copy, Debug)]
 pub enum Part {
     /// The record's own ciphertext.

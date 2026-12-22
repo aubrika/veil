@@ -4,6 +4,7 @@ description = "Veil client: owner and reader flows over any atproto host."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

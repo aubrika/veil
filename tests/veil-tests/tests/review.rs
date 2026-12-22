@@ -15,8 +15,9 @@ use veil_core::lock::lock;
 use veil_core::record::Record;
 use veil_core::sealed::BlobRef;
 use veil_core::suite::{SIGNATURE_LEN, SUITE};
-use veil_core::{Address, Error, OsRng, nsid};
+use veil_core::{Address, Error, OsRng};
 use veil_tests::memory::{MemoryHost, MemoryRepo, RepoState};
+use veil_tests::{ns, nsid};
 
 type TestOwner = Owner<MemoryRepo, OsRng>;
 
@@ -27,7 +28,7 @@ fn store() -> KeyringStore {
 
 /// Creates a Veil in a new repository on `host`, with its keyring in the Veil.
 fn veil(host: &MemoryHost, did: &str) -> TestOwner {
-    Owner::create(host.create_repo(did), OsRng, store()).unwrap()
+    Owner::create(&ns(), host.create_repo(did), OsRng, store()).unwrap()
 }
 
 /// Opens `target` as `reader`, with default options.
@@ -45,7 +46,7 @@ fn contents(o: &Opened) -> Vec<String> {
 
 /// Fetches `reader`'s key record and adds them as a reader of `owner`.
 fn grant(host: &MemoryHost, owner: &mut TestOwner, reader: &TestOwner) -> veil_core::ReaderId {
-    let rk = fetch_reader_key(host, &reader.address()).unwrap();
+    let rk = fetch_reader_key(host, &ns(), &reader.address()).unwrap();
     owner.add_reader(&rk).unwrap();
     rk.id
 }
@@ -53,7 +54,7 @@ fn grant(host: &MemoryHost, owner: &mut TestOwner, reader: &TestOwner) -> veil_c
 /// Returns the key record a repository holds.
 fn key_record(host: &MemoryHost, did: &str) -> KeyRecord {
     let json = host.get_record(did, &nsid::key(), "self").unwrap().unwrap();
-    let Record::Key(k) = Record::from_json(&nsid::key(), &json).unwrap() else { unreachable!() };
+    let Record::Key(k) = Record::from_json(&ns(), &nsid::key(), &json).unwrap() else { unreachable!() };
     k
 }
 
@@ -64,16 +65,16 @@ fn publish_veil(host: &MemoryHost, did: &str, sk: &SigningKey, key_record: KeyRe
     let mut index = Index::default();
     let key = Record::Key(key_record);
     index.put(&nsid::key(), "self", key.hash(SUITE));
-    let mut writes = vec![Write::Create { collection: nsid::key(), rkey: "self".into(), value: key.to_json() }];
+    let mut writes = vec![Write::Create { collection: nsid::key(), rkey: "self".into(), value: key.to_json(&ns()) }];
     for collection in [nsid::grant(), nsid::delivery(), nsid::sealed()] {
         for (rkey, json) in source.map(|s| host.list_records(s, &collection).unwrap()).unwrap_or_default() {
-            index.put(&collection, &rkey, Record::from_json(&collection, &json).unwrap().hash(SUITE));
+            index.put(&collection, &rkey, Record::from_json(&ns(), &collection, &json).unwrap().hash(SUITE));
             writes.push(Write::Create { collection: collection.clone(), rkey, value: json });
         }
     }
     let blob = repo.upload_blob(&index.to_bytes()).unwrap();
     let head = Record::Head(Head::create(sk, 1, did, &index, Some(blob), &mut OsRng));
-    writes.push(Write::Create { collection: nsid::head(), rkey: "self".into(), value: head.to_json() });
+    writes.push(Write::Create { collection: nsid::head(), rkey: "self".into(), value: head.to_json(&ns()) });
     repo.apply_writes(&writes, None).unwrap();
 }
 
@@ -85,7 +86,7 @@ fn forged_successor(victim: &KeyRecord, signature: Vec<u8>) -> (SigningKey, Decr
     let sk = SigningKey::generate(&mut OsRng);
     let dk = DecryptionKey::generate(&mut OsRng);
     let mut chain = victim.predecessors.clone();
-    chain.push(Predecessor { verification_key: victim.verification_key.clone(), signature });
+    chain.push(Predecessor { suite: victim.suite, verification_key: victim.verification_key.clone(), signature });
     let record = KeyRecord::create(&sk, dk.encryption_key(), 0, chain, &mut OsRng);
     (sk, dk, record)
 }
@@ -102,7 +103,7 @@ fn a_key_record_cannot_claim_a_root_that_never_signed_for_it() {
     let (sk, _, forged) = forged_successor(&victim_record, vec![7u8; SIGNATURE_LEN]);
     assert_eq!(forged.root_identity(), victim.identity(), "the record does name the victim as its root");
     assert_eq!(forged.verify_self(), Err(Error::BadSignature));
-    assert_eq!(forged.verify_against(&sk.identity()).err(), Some(Error::BadSignature));
+    assert_eq!(forged.verify_against(&sk.identity(), Some(SUITE)).err(), Some(Error::BadSignature));
 
     // A real succession signature of the victim's, for a different successor.
     victim.succeed_signing_key().unwrap();
@@ -118,8 +119,8 @@ fn a_key_record_cannot_claim_a_root_that_never_signed_for_it() {
     assert!(doubled.verify_self().is_err());
 
     // The genuine chain still verifies, from either end.
-    assert!(succeeded.verify_against(&victim.root()).is_ok());
-    assert!(succeeded.verify_against(&victim.identity()).is_ok());
+    assert!(succeeded.verify_against(&victim.root(), Some(SUITE)).is_ok());
+    assert!(succeeded.verify_against(&victim.identity(), Some(SUITE)).is_ok());
 }
 
 /// Finding 1, as an owner meets it: granting to a Veil whose key record claims
@@ -131,8 +132,8 @@ fn a_granter_refuses_a_veil_that_claims_another_readers_root() {
     let _victim = veil(&host, "did:plc:victim");
     let (sk, _, forged) = forged_successor(&key_record(&host, "did:plc:victim"), vec![7u8; SIGNATURE_LEN]);
     publish_veil(&host, "did:plc:mallory", &sk, forged, None);
-    let address = Address::new(sk.identity(), Some("did:plc:mallory".into()));
-    assert!(fetch_reader_key(&host, &address).is_err());
+    let address = Address::new(SUITE, sk.identity(), Some("did:plc:mallory".into()));
+    assert!(fetch_reader_key(&host, &ns(), &address).is_err());
 }
 
 /// Finding 1, as a reader meets it: records sealed under the victim's root
@@ -148,7 +149,7 @@ fn a_reader_refuses_records_republished_under_a_forged_root() {
 
     let (sk, _, forged) = forged_successor(&key_record(&host, "did:plc:victim"), vec![7u8; SIGNATURE_LEN]);
     publish_veil(&host, "did:plc:mallory", &sk, forged, Some("did:plc:victim"));
-    let address = Address::new(sk.identity(), Some("did:plc:mallory".into()));
+    let address = Address::new(SUITE, sk.identity(), Some("did:plc:mallory".into()));
     assert!(open(&host, &mut bob, Target::Address(address)).is_err());
     // Bob still reads the record where the victim published it.
     assert_eq!(
@@ -181,7 +182,7 @@ struct Removed {
 /// Builds a [`Removed`] at `did:plc:a`, with the owner's keyring kept in
 /// `store`.
 fn removed_reader(host: &MemoryHost, store: KeyringStore) -> Removed {
-    let mut owner = Owner::create(host.create_repo("did:plc:a"), OsRng, store).unwrap();
+    let mut owner = Owner::create(&ns(), host.create_repo("did:plc:a"), OsRng, store).unwrap();
     let mut reader = veil(host, "did:plc:x");
     let circle = owner.create_audience(kind::CIRCLE, "circle");
     let reader_id = grant(host, &mut owner, &reader);
@@ -201,7 +202,7 @@ fn removed_reader(host: &MemoryHost, store: KeyringStore) -> Removed {
 /// Returns whether the sealed record at `rkey` is locked by `key` alone.
 fn locked_by(host: &MemoryHost, did: &str, rkey: &str, key: &[u8; 32]) -> bool {
     let json = host.get_record(did, &nsid::sealed(), rkey).unwrap().unwrap();
-    let Record::Sealed(s) = Record::from_json(&nsid::sealed(), &json).unwrap() else { unreachable!() };
+    let Record::Sealed(s) = Record::from_json(&ns(), &nsid::sealed(), &json).unwrap() else { unreachable!() };
     s.sealed.matches(SUITE, &lock(SUITE, &[key]).unwrap())
 }
 
@@ -213,12 +214,14 @@ fn load_refuses_a_keyring_older_than_the_head() {
     let r = removed_reader(&host, KeyringStore::Elsewhere);
     let head = r.owner.keyring().own.as_ref().unwrap().head_counter;
     let saved = r.stale.own.as_ref().unwrap().head_counter;
-    match Owner::load(host.repo("did:plc:a"), OsRng, r.stale.clone(), KeyringStore::Elsewhere) {
+    match Owner::load(&ns(), host.repo("did:plc:a"), OsRng, r.stale.clone(), KeyringStore::Elsewhere) {
         Err(ClientError::StaleKeyring { keyring, head: h }) => assert_eq!((keyring, h), (saved, head)),
         other => panic!("expected StaleKeyring, got {:?}", other.err()),
     }
     // The current keyring loads as before.
-    assert!(Owner::load(host.repo("did:plc:a"), OsRng, r.owner.keyring().clone(), KeyringStore::Elsewhere).is_ok());
+    assert!(
+        Owner::load(&ns(), host.repo("did:plc:a"), OsRng, r.owner.keyring().clone(), KeyringStore::Elsewhere).is_ok()
+    );
 }
 
 /// Finding 2. The way on from a stale keyring is the same as after a restore:
@@ -228,7 +231,7 @@ fn a_stale_keyring_writes_nothing_until_the_restore_is_finished() {
     let host = MemoryHost::new();
     let mut r = removed_reader(&host, KeyringStore::Elsewhere);
     let (mut a2, summary) =
-        Owner::load_stale(host.repo("did:plc:a"), OsRng, r.stale.clone(), KeyringStore::Elsewhere).unwrap();
+        Owner::load_stale(&ns(), host.repo("did:plc:a"), OsRng, r.stale.clone(), KeyringStore::Elsewhere).unwrap();
     assert_eq!(summary[0].members, vec![r.reader_id], "the stale keyring still lists the removed reader");
     a2.publish(&[KeyRef::Audience(r.circle)], b"too early", &[]).unwrap();
     assert!(matches!(a2.commit(), Err(ClientError::RestorePending)));
@@ -261,24 +264,24 @@ fn a_stored_keyring_is_adopted_only_if_the_head_covers_it() {
     let r = removed_reader(&host, store());
     let identity = r.owner.identity();
     // Served honestly, the newer stored keyring replaces the stale one.
-    let honest = KeyringStore::from_repo(&host.repo("did:plc:a"), &identity, b"pass").unwrap();
-    let adopted = Owner::load(host.repo("did:plc:a"), OsRng, r.stale.clone(), honest).unwrap();
+    let honest = KeyringStore::from_repo(&ns(), &host.repo("did:plc:a"), &identity, b"pass").unwrap();
+    let adopted = Owner::load(&ns(), host.repo("did:plc:a"), OsRng, r.stale.clone(), honest).unwrap();
     assert_eq!(adopted.keyring().counter, r.owner.keyring().counter);
     assert!(adopted.audiences()[0].members.is_empty());
 
     // A device that remembers its Argon2id parameters needs nothing from the
     // host to build its store.
     let json = host.get_record("did:plc:a", &nsid::keyring(), "self").unwrap().unwrap();
-    let Record::Keyring(current) = Record::from_json(&nsid::keyring(), &json).unwrap() else { unreachable!() };
+    let Record::Keyring(current) = Record::from_json(&ns(), &nsid::keyring(), &json).unwrap() else { unreachable!() };
     let remembered = || KeyringStore::from_passphrase(b"pass", current.kdf.clone()).unwrap();
-    let load = || Owner::load(host.repo("did:plc:a"), OsRng, r.stale.clone(), remembered());
+    let load = || Owner::load(&ns(), host.repo("did:plc:a"), OsRng, r.stale.clone(), remembered());
     assert!(load().is_ok());
 
     // The keyring record from before the removal, beside the current head.
     let old_keyring = r.earlier.records[&(nsid::keyring(), "self".to_string())].clone();
     host.tamper("did:plc:a", &nsid::keyring(), "self", |v| *v = old_keyring);
     assert!(matches!(load(), Err(ClientError::StaleKeyring { .. })));
-    assert!(KeyringStore::from_repo(&host.repo("did:plc:a"), &identity, b"pass").is_err());
+    assert!(KeyringStore::from_repo(&ns(), &host.repo("did:plc:a"), &identity, b"pass").is_err());
 
     // No keyring record at all.
     host.withhold("did:plc:a", &nsid::keyring(), "self");
@@ -294,7 +297,7 @@ fn a_generated_recovery_key_restores_a_veil() {
     let host = MemoryHost::new();
     let recovery = RecoveryKey::generate(&mut OsRng);
     let store = KeyringStore::from_recovery_key(&recovery, KdfParams::insecure_fast(&mut OsRng)).unwrap();
-    let mut a = Owner::create(host.create_repo("did:plc:a"), OsRng, store).unwrap();
+    let mut a = Owner::create(&ns(), host.create_repo("did:plc:a"), OsRng, store).unwrap();
     let circle = a.create_audience(kind::CIRCLE, "friends");
     a.publish(&[KeyRef::Audience(circle)], b"kept", &[]).unwrap();
     a.commit().unwrap();
@@ -308,7 +311,7 @@ fn a_generated_recovery_key_restores_a_veil() {
     let typed =
         RecoveryKey::parse(&written.to_uppercase().replace('-', " ").replace("VEIL RECOVERY:", "veil-recovery:"))
             .unwrap();
-    let (mut a2, summary) = Owner::restore(host.repo("did:plc:a"), OsRng, &identity, typed.as_bytes()).unwrap();
+    let (mut a2, summary) = Owner::restore(&ns(), host.repo("did:plc:a"), OsRng, &identity, typed.as_bytes()).unwrap();
     let report = a2.finish_restore(&[(summary[0].id, vec![])]).unwrap();
     assert_eq!(report, RestoreReport::default());
     assert_eq!(&a2.read(&a2.keyring().catalog[0].rkey.clone()).unwrap().content[..], b"kept");
@@ -341,14 +344,14 @@ fn restore_refuses_a_keyring_record_the_head_does_not_cover() {
     // The current head, with the keyring record of the commit before it.
     let old_keyring = earlier.records[&(nsid::keyring(), "self".to_string())].clone();
     host.tamper("did:plc:a", &nsid::keyring(), "self", |v| *v = old_keyring);
-    match Owner::restore(host.repo("did:plc:a"), OsRng, &identity, b"pass") {
+    match Owner::restore(&ns(), host.repo("did:plc:a"), OsRng, &identity, b"pass") {
         Err(ClientError::Core(Error::NotInIndex(_))) => {}
         other => panic!("expected NotInIndex, got {:?}", other.err()),
     }
     // A whole earlier copy is consistent, and restores. The specification
     // states this limit: a restoring device has seen no head to compare with.
     host.serve_stale("did:plc:a", Some(earlier));
-    assert!(Owner::restore(host.repo("did:plc:a"), OsRng, &identity, b"pass").is_ok());
+    assert!(Owner::restore(&ns(), host.repo("did:plc:a"), OsRng, &identity, b"pass").is_ok());
 }
 
 // ------------------------------------------------------------- finding 5
@@ -391,7 +394,7 @@ fn an_imported_audience_key_is_never_replaced() {
     // And so does a restore.
     let identity = a.identity();
     drop(a);
-    let (mut a2, summary) = Owner::restore(host.repo("did:plc:a"), OsRng, &identity, b"pass").unwrap();
+    let (mut a2, summary) = Owner::restore(&ns(), host.repo("did:plc:a"), OsRng, &identity, b"pass").unwrap();
     let confirmed: Vec<_> = summary.iter().map(|s| (s.id, s.members.clone())).collect();
     assert_eq!(a2.finish_restore(&confirmed).unwrap(), RestoreReport::default());
     assert_eq!(key_of(&a2, members), app_key);
@@ -408,17 +411,17 @@ fn a_replaced_key_record_is_refused_beside_the_current_head() {
     let mut alice = veil(&host, "did:plc:alice");
     let mut bob = veil(&host, "did:plc:bob");
     let earlier = host.snapshot("did:plc:bob");
-    let old_key = fetch_reader_key(&host, &bob.address()).unwrap().encryption_key;
+    let old_key = fetch_reader_key(&host, &ns(), &bob.address()).unwrap().encryption_key;
     bob.rotate_encryption_key().unwrap();
     bob.commit().unwrap();
-    let new_key = fetch_reader_key(&host, &bob.address()).unwrap().encryption_key;
+    let new_key = fetch_reader_key(&host, &ns(), &bob.address()).unwrap().encryption_key;
     assert_ne!(old_key, new_key);
 
     // The host serves Bob's earlier key record beside his current head.
     let old_record = earlier.records[&(nsid::key(), "self".to_string())].clone();
     let current_record = host.get_record("did:plc:bob", &nsid::key(), "self").unwrap().unwrap();
     host.tamper("did:plc:bob", &nsid::key(), "self", |v| *v = old_record);
-    assert!(matches!(fetch_reader_key(&host, &bob.address()), Err(ClientError::Core(Error::NotInIndex(_)))));
+    assert!(matches!(fetch_reader_key(&host, &ns(), &bob.address()), Err(ClientError::Core(Error::NotInIndex(_)))));
     let mut first_time = veil(&host, "did:plc:carol");
     assert!(matches!(
         open(&host, &mut first_time, Target::Address(bob.address())),
@@ -432,7 +435,11 @@ fn a_replaced_key_record_is_refused_beside_the_current_head() {
     assert_eq!(key.encryption_key, new_key);
     assert_eq!(key.id, bob.root());
     host.serve_stale("did:plc:bob", Some(earlier));
-    assert_eq!(fetch_reader_key(&host, &bob.address()).unwrap().encryption_key, old_key, "no memory, no protection");
+    assert_eq!(
+        fetch_reader_key(&host, &ns(), &bob.address()).unwrap().encryption_key,
+        old_key,
+        "no memory, no protection"
+    );
     assert!(matches!(
         open(&host, &mut alice, Target::Address(bob.address())),
         Err(ClientError::Core(Error::Rollback { .. }))
@@ -449,14 +456,14 @@ fn password_hash_parameters_from_the_host_are_checked() {
     let a = veil(&host, "did:plc:a");
     let identity = a.identity();
     drop(a);
-    assert!(KeyringStore::from_repo(&host.repo("did:plc:a"), &identity, b"pass").is_ok());
+    assert!(KeyringStore::from_repo(&ns(), &host.repo("did:plc:a"), &identity, b"pass").is_ok());
 
     // The host lowers the cost. The next commit would have sealed the keyring
     // under the key these parameters derive, and published it.
     host.tamper("did:plc:a", &nsid::keyring(), "self", |v| v["kdf"]["memKib"] = 8.into());
     for result in [
-        KeyringStore::from_repo(&host.repo("did:plc:a"), &identity, b"pass").map(|_| ()),
-        Owner::restore(host.repo("did:plc:a"), OsRng, &identity, b"pass").map(|_| ()),
+        KeyringStore::from_repo(&ns(), &host.repo("did:plc:a"), &identity, b"pass").map(|_| ()),
+        Owner::restore(&ns(), host.repo("did:plc:a"), OsRng, &identity, b"pass").map(|_| ()),
     ] {
         assert!(matches!(result, Err(ClientError::Core(Error::NotInIndex(_)))), "{:?}", result.err());
     }
@@ -512,7 +519,8 @@ impl Repo for Raced {
         let commit = self.inner.apply_writes(writes, swap_commit)?;
         if self.armed.swap(false, Ordering::SeqCst) {
             let other = Record::Link(veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:other".into() });
-            let write = Write::Create { collection: nsid::link(), rkey: "other-device".into(), value: other.to_json() };
+            let write =
+                Write::Create { collection: nsid::link(), rkey: "other-device".into(), value: other.to_json(&ns()) };
             self.inner.apply_writes(&[write], None)?;
         }
         Ok(commit)
@@ -527,7 +535,7 @@ fn the_next_write_swaps_against_the_commit_this_device_made() {
     let host = MemoryHost::new();
     let armed = Arc::new(AtomicBool::new(false));
     let repo = Raced { inner: host.create_repo("did:plc:a"), armed: armed.clone() };
-    let mut a = Owner::create(repo, OsRng, KeyringStore::Elsewhere).unwrap();
+    let mut a = Owner::create(&ns(), repo, OsRng, KeyringStore::Elsewhere).unwrap();
     let circle = a.create_audience(kind::CIRCLE, "c");
     a.publish(&[KeyRef::Audience(circle)], b"one", &[]).unwrap();
     armed.store(true, Ordering::SeqCst);

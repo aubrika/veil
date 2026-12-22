@@ -12,12 +12,13 @@ use crate::kdf::{format_hash, label};
 use crate::seal::{LENGTH_PREFIX_LEN, Part, Position, SealedBox, pad, unpad};
 use crate::suite::backends::password::argon2id;
 use crate::suite::{KEM_SEED_LEN, SIGNING_SEED_LEN, SUITE, SuiteId, TAG_LEN};
-use crate::{Error, Identity, Result, Rng};
+use crate::{Error, Identity, Namespace, Result, Rng};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The keyring's ciphertext length is a multiple of this.
 pub const KEYRING_STEP: usize = 1 << 16;
+/// The keyring format's version, which is its first field.
 pub const KEYRING_VERSION: u32 = 1;
 
 /// Fixed-length bytes, encoded as a CBOR byte string and wiped on drop with
@@ -40,12 +41,22 @@ impl<'de, const N: usize> Deserialize<'de> for Bytes<N> {
     }
 }
 
+/// 32 bytes: a symmetric key.
 pub type B32 = Bytes<32>;
+/// 48 bytes: an identity or a reader id.
 pub type B48 = Bytes<48>;
+/// 16 bytes: the id of an audience or a group.
 pub type B16 = Bytes<16>;
 
+/// Everything a holder keeps secret or has to remember: the keys of their own
+/// Veil, their audiences and readers, how each of their records is locked, and
+/// what they hold for each Veil they read.
+///
+/// Encoded as CBOR. Stored sealed in the Veil as a [`KeyringRecord`], or
+/// wherever the caller keeps it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct Keyring {
+    /// Always [`KEYRING_VERSION`].
     pub version: u32,
     /// The suite byte of the holder's own keys below. Left out of the CBOR
     /// for suite 1, so keyrings written before this field existed still read.
@@ -65,14 +76,19 @@ pub struct Keyring {
     pub catalog: Vec<CatalogEntry>,
     /// Other Veils the holder reads.
     pub veils: Vec<VeilEntry>,
+    /// Group keys the holder has been given.
     pub groups: Vec<GroupKey>,
 }
 
+/// The keys of the holder's own Veil.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct OwnKeys {
+    /// The seed of the signing key.
     pub signing_seed: Bytes<SIGNING_SEED_LEN>,
+    /// The seed of the current decryption key.
     #[serde(with = "serde_bytes")]
     pub decryption_seed: Vec<u8>,
+    /// The secret that every granted pair key is derived from.
     pub pair_root: B32,
     /// Sequence number of the current key record.
     pub key_seq: u64,
@@ -85,11 +101,16 @@ pub struct OwnKeys {
     pub retired_decryption_seeds: Vec<Bytes<KEM_SEED_LEN>>,
 }
 
+/// Readers who share a key: a circle, or an audience an application defines.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct Audience {
+    /// A random id, which the catalog names the audience by.
     pub id: B16,
+    /// What readers are told the key is for: one of [`crate::delivery::kind`].
     pub kind: u8,
+    /// The holder's own name for the audience. It stays in the keyring.
     pub label: String,
+    /// The current key. Replaced when a member leaves.
     pub key: B32,
     /// Readers admitted, with what admitted each.
     pub members: Vec<Member>,
@@ -134,6 +155,7 @@ impl Tie {
 /// (1 for a grant, 2 for a match).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Zeroize)]
 pub struct Member {
+    /// The reader's id.
     pub id: B48,
     /// What admitted them, or `None` for a member admitted before Veil
     /// recorded it. When a match ends, such a member is treated as admitted
@@ -194,12 +216,16 @@ fn is_suite_1_byte(b: &u8) -> bool {
 /// A reader the holder has granted to.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct ReaderState {
+    /// The reader's id: their root identity, or the hash of their bare key.
     pub id: B48,
     /// True if addressed by a bare ML-KEM key rather than a Veil.
     pub bare: bool,
+    /// Rises when the reader is revoked, so that a later grant gives them a
+    /// different pair key.
     pub epoch: u32,
     /// Where this reader's grant entry sits, if it has one.
     pub grant_page: Option<String>,
+    /// The entry's index within that page.
     pub grant_slot: Option<u32>,
 }
 
@@ -219,7 +245,9 @@ pub mod lock_part {
 /// so the record can be re-sealed after that key is replaced.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct LockPart {
+    /// One of [`lock_part`].
     pub kind: u8,
+    /// The key's id, of the length its kind has.
     #[serde(with = "serde_bytes")]
     pub id: Vec<u8>,
 }
@@ -227,7 +255,9 @@ pub struct LockPart {
 /// How one of the holder's sealed records is locked.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct CatalogEntry {
+    /// The record's key.
     pub rkey: String,
+    /// The keys the record's lock was built from.
     pub lock: Vec<LockPart>,
     /// The record's nested slots, if it has any, so that each can be sealed
     /// again after one of its keys is replaced. Left out of the CBOR for a
@@ -246,8 +276,10 @@ pub struct CatalogSlots {
     pub locks: Vec<Option<Vec<LockPart>>>,
 }
 
+/// A pair key another Veil's owner shares with this holder.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct PairKeyEntry {
+    /// The key.
     pub key: B32,
     /// True if it came from a matching protocol, false if from a grant.
     pub matched: bool,
@@ -256,7 +288,9 @@ pub struct PairKeyEntry {
 /// One per other Veil, indexed by identity.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct VeilEntry {
+    /// The identity pinned: the Veil's current identity when last opened.
     pub identity: B48,
+    /// The repositories it has been read from, most recent last.
     pub locators: Vec<String>,
     /// False if first reached through a bare DID (trust on first use).
     pub verified: bool,
@@ -265,7 +299,9 @@ pub struct VeilEntry {
     /// opened, and left out of the CBOR then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suite: Option<u8>,
+    /// The highest key record sequence number seen for the pinned identity.
     pub key_seq: u64,
+    /// The highest head counter seen.
     pub head_counter: u64,
     /// That owner's pair keys for this holder.
     pub pair_keys: Vec<PairKeyEntry>,
@@ -280,21 +316,30 @@ pub struct VeilEntry {
     pub successions: Vec<Succession>,
 }
 
+/// An audience key another Veil's owner delivered to this holder.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct DeliveredKey {
+    /// The kind the owner gave it.
     pub kind: u8,
+    /// The key.
     pub key: B32,
 }
 
+/// A succession this holder has followed.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct Succession {
+    /// The earlier identity.
     pub from: B48,
+    /// The identity it signed over to.
     pub to: B48,
 }
 
+/// A key shared by a group.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct GroupKey {
+    /// The group's id.
     pub group: B16,
+    /// The key.
     pub key: B32,
 }
 
@@ -311,6 +356,7 @@ impl Default for Keyring {
 }
 
 impl Keyring {
+    /// An empty keyring, of the suite this build writes.
     pub fn new() -> Self {
         Keyring {
             version: KEYRING_VERSION,
@@ -325,12 +371,15 @@ impl Keyring {
         }
     }
 
+    /// The keyring as CBOR. This holds every secret the holder has.
     pub fn to_cbor(&self) -> Zeroizing<Vec<u8>> {
         let mut v = Zeroizing::new(Vec::new());
         ciborium::into_writer(self, &mut *v).expect("CBOR encoding of keyring");
         v
     }
 
+    /// Decodes a keyring. Fails with `Keyring` unless it is CBOR of the current
+    /// version.
     pub fn from_cbor(b: &[u8]) -> Result<Self> {
         let k: Keyring = ciborium::from_reader(b).map_err(|e| Error::Keyring(e.to_string()))?;
         if k.version != KEYRING_VERSION {
@@ -339,6 +388,7 @@ impl Keyring {
         Ok(k)
     }
 
+    /// The entry for the Veil pinned as `id`.
     pub fn veil(&self, id: &Identity) -> Option<&VeilEntry> {
         self.veils.iter().find(|v| v.identity.0 == id.0)
     }
@@ -378,9 +428,13 @@ pub const MAX_KDF_PARALLELISM: u32 = 16;
 /// Argon2id parameters, stored in the clear in the keyring record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KdfParams {
+    /// Memory, in KiB.
     pub mem_kib: u32,
+    /// Passes over the memory.
     pub iterations: u32,
+    /// Lanes.
     pub parallelism: u32,
+    /// The salt.
     pub salt: [u8; 32],
 }
 
@@ -420,10 +474,12 @@ impl KdfParams {
 #[derive(Clone)]
 pub struct RecoveryKey(Zeroizing<[u8; 32]>);
 
+/// What every written recovery key starts with.
 pub const RECOVERY_PREFIX: &str = "veil-recovery:";
 const RECOVERY_CHECKSUM_LEN: usize = 4;
 
 impl RecoveryKey {
+    /// A new recovery key.
     pub fn generate(rng: &mut impl Rng) -> Self {
         RecoveryKey(Zeroizing::new(rng.array()))
     }
@@ -489,8 +545,11 @@ impl std::fmt::Display for RecoveryKey {
 /// The `<ns>.keyring` record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringRecord {
+    /// The suite the keyring is sealed under.
     pub suite: SuiteId,
+    /// How the key is derived from the passphrase.
     pub kdf: KdfParams,
+    /// The sealed keyring.
     pub sealed: SealedBox,
 }
 
@@ -498,6 +557,7 @@ impl KeyringRecord {
     /// Seals `keyring` under `key`, which `kdf` derives from the passphrase.
     /// The record sits at `<ns>.keyring/self` in `owner`'s Veil.
     pub fn seal(
+        ns: &Namespace,
         keyring: &Keyring,
         key: &[u8; 32],
         kdf: KdfParams,
@@ -507,7 +567,7 @@ impl KeyringRecord {
         let cbor = keyring.to_cbor();
         let steps = (cbor.len() + LENGTH_PREFIX_LEN + TAG_LEN).div_ceil(KEYRING_STEP);
         let pt = pad(&cbor, steps * KEYRING_STEP - TAG_LEN)?;
-        let collection = crate::nsid::keyring();
+        let collection = ns.keyring();
         let pos = Position {
             suite: SUITE,
             author: owner,
@@ -518,11 +578,12 @@ impl KeyringRecord {
         Ok(KeyringRecord { suite: SUITE, kdf, sealed: SealedBox::seal(SUITE, key, &pos.aad(), &pt, rng) })
     }
 
-    pub fn open(&self, key: &[u8; 32], owner: &Identity) -> Result<Keyring> {
+    /// Opens the keyring record of `owner`'s Veil in namespace `ns`.
+    pub fn open(&self, ns: &Namespace, key: &[u8; 32], owner: &Identity) -> Result<Keyring> {
         if self.sealed.ciphertext.is_empty() || !self.sealed.ciphertext.len().is_multiple_of(KEYRING_STEP) {
             return Err(Error::Malformed("keyring size"));
         }
-        let collection = crate::nsid::keyring();
+        let collection = ns.keyring();
         let pos = Position {
             suite: self.suite,
             author: owner,

@@ -18,14 +18,17 @@ impl Writer {
         w.bytes(tag.as_bytes());
         w
     }
+    /// One byte.
     pub fn u8(&mut self, v: u8) -> &mut Self {
         self.0.push(v);
         self
     }
+    /// A 32-bit integer, big-endian.
     pub fn u32(&mut self, v: u32) -> &mut Self {
         self.0.extend_from_slice(&v.to_be_bytes());
         self
     }
+    /// A 64-bit integer, big-endian.
     pub fn u64(&mut self, v: u64) -> &mut Self {
         self.0.extend_from_slice(&v.to_be_bytes());
         self
@@ -36,6 +39,7 @@ impl Writer {
         self.0.extend_from_slice(b);
         self
     }
+    /// A string: its UTF-8 bytes, length-prefixed.
     pub fn str(&mut self, s: &str) -> &mut Self {
         self.bytes(s.as_bytes())
     }
@@ -44,6 +48,7 @@ impl Writer {
         self.0.extend_from_slice(b);
         self
     }
+    /// The bytes written.
     pub fn finish(self) -> Vec<u8> {
         self.0
     }
@@ -58,41 +63,51 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// Starts reading `b`. `what` names what is being read, for the error.
     pub fn new(b: &'a [u8], what: &'static str) -> Self {
         Reader { buf: b, pos: 0, what }
     }
     fn err(&self) -> Error {
         Error::Malformed(self.what)
     }
+    /// Fails unless the next field is the domain tag `tag`.
     pub fn expect_tag(&mut self, tag: &str) -> Result<()> {
         if self.bytes()? == tag.as_bytes() { Ok(()) } else { Err(self.err()) }
     }
+    /// The next `n` bytes.
     pub fn raw(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self.pos.checked_add(n).ok_or(self.err())?;
         let s = self.buf.get(self.pos..end).ok_or(self.err())?;
         self.pos = end;
         Ok(s)
     }
+    /// The next `N` bytes, as an array.
     pub fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
         // unwrap(): `raw(N)` returns exactly N bytes or an error.
         Ok(self.raw(N)?.try_into().unwrap())
     }
+    /// One byte.
     pub fn u8(&mut self) -> Result<u8> {
         Ok(self.raw(1)?[0])
     }
+    /// A 32-bit integer, big-endian.
     pub fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_be_bytes(self.array()?))
     }
+    /// A 64-bit integer, big-endian.
     pub fn u64(&mut self) -> Result<u64> {
         Ok(u64::from_be_bytes(self.array()?))
     }
+    /// Length-prefixed bytes.
     pub fn bytes(&mut self) -> Result<&'a [u8]> {
         let n = self.u32()? as usize;
         self.raw(n)
     }
+    /// A length-prefixed UTF-8 string.
     pub fn string(&mut self) -> Result<String> {
         String::from_utf8(self.bytes()?.to_vec()).map_err(|_| self.err())
     }
+    /// Everything not yet read.
     pub fn rest(&self) -> &'a [u8] {
         &self.buf[self.pos..]
     }
