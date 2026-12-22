@@ -16,4 +16,4 @@ pub mod xrpc;
 
 pub use error::{ClientError, Result};
 pub use owner::{AudienceId, KeyRef, KeyringStore, OwnRecord, Owner, ReaderKey};
-pub use reader::{open_veil, Me, OpenOptions, Opened, OpenedRecord, Target};
+pub use reader::{Me, OpenOptions, Opened, OpenedRecord, Target, open_veil};

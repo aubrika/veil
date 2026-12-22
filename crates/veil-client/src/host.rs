@@ -28,7 +28,9 @@ pub enum Write {
 impl Write {
     pub fn collection(&self) -> &str {
         match self {
-            Write::Create { collection, .. } | Write::Update { collection, .. } | Write::Delete { collection, .. } => collection,
+            Write::Create { collection, .. } | Write::Update { collection, .. } | Write::Delete { collection, .. } => {
+                collection
+            }
         }
     }
     pub fn rkey(&self) -> &str {

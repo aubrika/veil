@@ -59,7 +59,13 @@ impl Delivery {
 
     /// Seals this delivery for the reader who holds `pair_key`. Returns the
     /// record key to write it at, and the record.
-    pub fn seal(&self, suite: u8, pair_key: &[u8; 32], owner: &Identity, rng: &mut impl Rng) -> Result<(String, DeliveryRecord)> {
+    pub fn seal(
+        &self,
+        suite: u8,
+        pair_key: &[u8; 32],
+        owner: &Identity,
+        rng: &mut impl Rng,
+    ) -> Result<(String, DeliveryRecord)> {
         if self.keys.len() > DELIVERY_SLOTS {
             return Err(Error::TooLarge(self.keys.len()));
         }

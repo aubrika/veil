@@ -94,7 +94,13 @@ impl KeyRecord {
     }
 
     /// Builds and self-signs a key record.
-    pub fn create(sk: &SigningKey, ek: &EncryptionKey, seq: u64, predecessors: Vec<Predecessor>, rng: &mut impl Rng) -> Self {
+    pub fn create(
+        sk: &SigningKey,
+        ek: &EncryptionKey,
+        seq: u64,
+        predecessors: Vec<Predecessor>,
+        rng: &mut impl Rng,
+    ) -> Self {
         let mut r = KeyRecord {
             suite: SUITE_1,
             verification_key: sk.verification_key().0.clone(),
@@ -108,7 +114,13 @@ impl KeyRecord {
     }
 
     /// A key record for `new_sk` that succeeds `old_sk`, whose current record is `old`.
-    pub fn succeed(old: &KeyRecord, old_sk: &SigningKey, new_sk: &SigningKey, ek: &EncryptionKey, rng: &mut impl Rng) -> Result<Self> {
+    pub fn succeed(
+        old: &KeyRecord,
+        old_sk: &SigningKey,
+        new_sk: &SigningKey,
+        ek: &EncryptionKey,
+        rng: &mut impl Rng,
+    ) -> Result<Self> {
         if old.identity() != old_sk.identity() {
             return Err(Error::IdentityMismatch);
         }

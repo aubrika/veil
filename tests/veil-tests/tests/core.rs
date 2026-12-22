@@ -1,5 +1,5 @@
-use veil_core::delivery::{kind, Delivery, KeyEntry};
-use veil_core::grant::{open_entry, seal_entry, GrantPage};
+use veil_core::delivery::{Delivery, KeyEntry, kind};
+use veil_core::grant::{GrantPage, open_entry, seal_entry};
 use veil_core::head::{Head, Index};
 use veil_core::keyrecord::{KeyRecord, Succession};
 use veil_core::keyring::{KdfParams, Keyring, KeyringRecord, OwnKeys};
@@ -252,7 +252,14 @@ fn json_round_trip_all_records() {
     let dk = DecryptionKey::generate(&mut r);
     let id = sk.identity();
     let key = Record::Key(KeyRecord::create(&sk, dk.encryption_key(), 2, vec![], &mut r));
-    let head = Record::Head(Head::create(&sk, 1, "did:plc:x", &Index::default(), Some(BlobRef { cid: "bafkreix".into(), size: 20 }), &mut r));
+    let head = Record::Head(Head::create(
+        &sk,
+        1,
+        "did:plc:x",
+        &Index::default(),
+        Some(BlobRef { cid: "bafkreix".into(), size: 20 }),
+        &mut r,
+    ));
     let grant = Record::Grant(GrantPage::random(SUITE_1, &mut r));
     let (_, d) = Delivery::default().seal(SUITE_1, &[1; 32], &id, &mut r).unwrap();
     let delivery = Record::Delivery(d);
@@ -261,7 +268,11 @@ fn json_round_trip_all_records() {
     let sealed = Record::Sealed(SealedRecord {
         suite: SUITE_1,
         sealed: seal_content(&[3; 32], &pos, b"hi", &mut r).unwrap(),
-        blobs: vec![SealedBlobRef { blob: BlobRef { cid: "bafkreiy".into(), size: 65536 }, salt: [4; 32], commitment: [5; 32] }],
+        blobs: vec![SealedBlobRef {
+            blob: BlobRef { cid: "bafkreiy".into(), size: 65536 },
+            salt: [4; 32],
+            commitment: [5; 32],
+        }],
     });
     let link = Record::Link(veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:z".into() });
     for rec in [key, head, grant, delivery, sealed, link] {

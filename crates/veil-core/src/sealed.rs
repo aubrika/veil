@@ -7,7 +7,7 @@
 //! beside its reference, because the host must see the reference to keep the
 //! blob.
 
-use crate::seal::{pad, unpad, Part, Position, SealedBox, LENGTH_PREFIX_LEN};
+use crate::seal::{LENGTH_PREFIX_LEN, Part, Position, SealedBox, pad, unpad};
 use crate::suite::*;
 use crate::{Error, Result, Rng};
 use zeroize::Zeroizing;
@@ -77,7 +77,13 @@ pub struct SealedBlob {
 }
 
 /// Seals blob number `index` of a record.
-pub fn seal_blob(lock: &[u8; 32], pos: &Position, index: u32, content: &[u8], rng: &mut impl Rng) -> Result<SealedBlob> {
+pub fn seal_blob(
+    lock: &[u8; 32],
+    pos: &Position,
+    index: u32,
+    content: &[u8],
+    rng: &mut impl Rng,
+) -> Result<SealedBlob> {
     let size = size_class(&BLOB_SIZES, content.len())?;
     let pt = pad(content, size - TAG_LEN)?;
     let b = SealedBox::seal(pos.suite, lock, &pos.with_part(Part::Blob(index)).aad(), &pt, rng);
@@ -85,7 +91,13 @@ pub fn seal_blob(lock: &[u8; 32], pos: &Position, index: u32, content: &[u8], rn
 }
 
 /// Opens blob number `index`, given its reference and the downloaded bytes.
-pub fn open_blob(lock: &[u8; 32], pos: &Position, index: u32, r: &SealedBlobRef, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+pub fn open_blob(
+    lock: &[u8; 32],
+    pos: &Position,
+    index: u32,
+    r: &SealedBlobRef,
+    bytes: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
     if !BLOB_SIZES.contains(&bytes.len()) {
         return Err(Error::Malformed("blob size"));
     }

@@ -6,30 +6,30 @@
 //! cover. A change too large for one write (the reference PDS allows 200
 //! writes and a 1 MB body) is split into several, each with its own head.
 
-use crate::host::{Repo, Write, MAX_JSON_BODY};
+use crate::host::{MAX_JSON_BODY, Repo, Write};
 use crate::{ClientError, Result};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use veil_core::address::{random_rkey, reader_id_of_bare_key, rkey_from_bytes};
 use veil_core::delivery::{Delivery, KeyEntry};
-use veil_core::grant::{seal_entry, GrantPage};
+use veil_core::grant::{GrantPage, seal_entry};
 use veil_core::head::{Head, Index, RecordPath};
 use veil_core::kdf::sha384;
 use veil_core::keyrecord::KeyRecord;
 use veil_core::keyring::{
-    lock_part, Audience, Bytes, CatalogEntry, KdfParams, Keyring, KeyringRecord, LockPart, OwnKeys, PairKeyEntry, ReaderState,
-    VeilEntry, KEYRING_STEP,
+    Audience, Bytes, CatalogEntry, KEYRING_STEP, KdfParams, Keyring, KeyringRecord, LockPart, OwnKeys, PairKeyEntry,
+    ReaderState, VeilEntry, lock_part,
 };
 use veil_core::keys::{DecryptionKey, EncryptionKey, SigningKey};
-use veil_core::link::{private_pointer, LinkRecord, PrivateAck};
+use veil_core::link::{LinkRecord, PrivateAck, private_pointer};
 use veil_core::lock::lock;
 use veil_core::nsid;
 use veil_core::pair::{granted_pair_key, matched_pair_key};
 use veil_core::record::Record;
 use veil_core::seal::{Part, Position};
-use veil_core::sealed::{open_blob, open_content, seal_blob, seal_content, SealedBlobRef, SealedRecord};
+use veil_core::sealed::{SealedBlobRef, SealedRecord, open_blob, open_content, seal_blob, seal_content};
 use veil_core::suite::{GRANT_ENTRIES_PER_PAGE, SUITE_1, TAG_LEN};
 use veil_core::{Address, Identity, ReaderId, Rng};
-use serde_json::Value;
 use zeroize::Zeroizing;
 
 /// The random identifier of an audience in this holder's keyring. It never
@@ -390,7 +390,11 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     }
 
     fn audience_mut(&mut self, id: AudienceId) -> Result<&mut Audience> {
-        self.keyring.audiences.iter_mut().find(|a| a.id.0 == id.0).ok_or_else(|| ClientError::NotFound("audience".into()))
+        self.keyring
+            .audiences
+            .iter_mut()
+            .find(|a| a.id.0 == id.0)
+            .ok_or_else(|| ClientError::NotFound("audience".into()))
     }
 
     fn audience(&self, id: AudienceId) -> Result<&Audience> {
@@ -560,7 +564,8 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                 let KeyringStore::InVeil { key, kdf } = &self.store else {
                     unreachable!("commit asks for the keyring only when it is kept in the Veil")
                 };
-                let rec = Record::Keyring(KeyringRecord::seal(&self.keyring, key, kdf.clone(), &self.root(), &mut self.rng)?);
+                let rec =
+                    Record::Keyring(KeyringRecord::seal(&self.keyring, key, kdf.clone(), &self.root(), &mut self.rng)?);
                 let collection = nsid::keyring();
                 let exists = idx.get(&collection, nsid::SELF).is_some();
                 writes.push(create_or_update(exists, &collection, nsid::SELF, rec.to_json()));
@@ -962,7 +967,8 @@ impl<R: Repo, G: Rng> Owner<R, G> {
 
     /// Reads one of this holder's own sealed records: content and blobs.
     pub fn read(&self, rkey: &str) -> Result<OwnRecord> {
-        let entry = self.keyring.catalog.iter().find(|c| c.rkey == rkey).ok_or_else(|| ClientError::NotFound(rkey.into()))?;
+        let entry =
+            self.keyring.catalog.iter().find(|c| c.rkey == rkey).ok_or_else(|| ClientError::NotFound(rkey.into()))?;
         let refs = entry.lock.iter().map(KeyRef::from_part).collect::<Result<Vec<_>>>()?;
         let l = self.lock_for(&refs)?;
         let Record::Sealed(rec) = self.fetch_own(&nsid::sealed(), rkey)? else { unreachable!() };
@@ -1043,7 +1049,8 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     pub fn rotate_encryption_key(&mut self) -> Result<()> {
         let dk = DecryptionKey::generate(&mut self.rng);
         let seq = self.key_record.seq + 1;
-        let rec = KeyRecord::create(&self.sk, dk.encryption_key(), seq, self.key_record.predecessors.clone(), &mut self.rng);
+        let rec =
+            KeyRecord::create(&self.sk, dk.encryption_key(), seq, self.key_record.predecessors.clone(), &mut self.rng);
         let own = self.keyring.own.as_mut().unwrap();
         own.retired_decryption_seeds.push(Bytes(*self.dk.seed()));
         own.decryption_seed = dk.seed().to_vec();
@@ -1108,9 +1115,8 @@ fn matched_root(e: &VeilEntry) -> Option<Identity> {
 /// `Record::from_json` returns the variant for the collection it is given, so
 /// callers can destructure the result with `unreachable!()` in the `else`.
 fn get_self_record(repo: &impl Repo, collection: &str, what: &str) -> Result<Record> {
-    let value = repo
-        .get_record(&repo.did(), collection, nsid::SELF)?
-        .ok_or_else(|| ClientError::NotFound(what.into()))?;
+    let value =
+        repo.get_record(&repo.did(), collection, nsid::SELF)?.ok_or_else(|| ClientError::NotFound(what.into()))?;
     Ok(Record::from_json(collection, &value)?)
 }
 
@@ -1119,11 +1125,7 @@ fn get_self_record(repo: &impl Repo, collection: &str, what: &str) -> Result<Rec
 fn create_or_update(exists: bool, collection: &str, rkey: &str, value: Value) -> Write {
     let collection = collection.to_string();
     let rkey = rkey.to_string();
-    if exists {
-        Write::Update { collection, rkey, value }
-    } else {
-        Write::Create { collection, rkey, value }
-    }
+    if exists { Write::Update { collection, rkey, value } } else { Write::Create { collection, rkey, value } }
 }
 
 /// The record key of a public acknowledgement: derived from the DID, so one

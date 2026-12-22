@@ -17,11 +17,7 @@ const RKEY_BYTES: usize = 16;
 /// The pair key `owner` grants to `reader` at `epoch`, derived from the owner's
 /// pair root.
 pub fn granted_pair_key(suite: u8, pair_root: &Key, owner: &Identity, reader: &ReaderId, epoch: u32) -> Zeroizing<Key> {
-    Zeroizing::new(hkdf32(
-        None,
-        pair_root,
-        &info(label::PAIR, suite, &[&owner.0, &reader.0, &epoch.to_be_bytes()]),
-    ))
+    Zeroizing::new(hkdf32(None, pair_root, &info(label::PAIR, suite, &[&owner.0, &reader.0, &epoch.to_be_bytes()])))
 }
 
 /// From the 32-byte key a matching protocol (such as Hershel) leaves both
