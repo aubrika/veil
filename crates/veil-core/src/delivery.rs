@@ -9,6 +9,7 @@
 
 use crate::pair::{delivery_key, delivery_rkey};
 use crate::seal::{Part, Position, SealedBox};
+use crate::suite::SuiteId;
 use crate::{Error, Identity, Result, Rng};
 
 pub const DELIVERY_SLOTS: usize = 32;
@@ -48,12 +49,12 @@ pub struct KeyEntry {
 /// A `<ns>.delivery` record: a [`Delivery`], sealed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryRecord {
-    pub suite: u8,
+    pub suite: SuiteId,
     pub sealed: SealedBox,
 }
 
 impl Delivery {
-    pub fn rkey(suite: u8, pair_key: &[u8; 32], owner: &Identity) -> String {
+    pub fn rkey(suite: SuiteId, pair_key: &[u8; 32], owner: &Identity) -> String {
         delivery_rkey(suite, pair_key, owner)
     }
 
@@ -61,7 +62,7 @@ impl Delivery {
     /// record key to write it at, and the record.
     pub fn seal(
         &self,
-        suite: u8,
+        suite: SuiteId,
         pair_key: &[u8; 32],
         owner: &Identity,
         rng: &mut impl Rng,
@@ -98,7 +99,6 @@ impl Delivery {
 
     /// Opens a delivery record found at `rkey`.
     pub fn open(rec: &DeliveryRecord, pair_key: &[u8; 32], owner: &Identity, rkey: &str) -> Result<Delivery> {
-        crate::suite::check(rec.suite)?;
         let coll = crate::nsid::delivery();
         let pos = Position { suite: rec.suite, author: owner, collection: &coll, rkey, part: Part::Record };
         let pt = rec.sealed.open(rec.suite, &delivery_key(rec.suite, pair_key, owner), &pos.aad())?;

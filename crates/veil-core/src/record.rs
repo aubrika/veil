@@ -10,22 +10,21 @@ use crate::codec::Writer;
 use crate::delivery::DeliveryRecord;
 use crate::grant::GrantPage;
 use crate::head::Head;
-use crate::kdf::sha384;
+use crate::kdf::hash;
 use crate::keyrecord::{KeyRecord, Predecessor};
 use crate::keyring::{KdfParams, KeyringRecord};
 use crate::link::LinkRecord;
 use crate::nsid;
 use crate::seal::SealedBox;
 use crate::sealed::{BlobRef, SealedBlobRef, SealedRecord};
-use crate::suite::HASH_LEN;
+use crate::suite::backends::password::ARGON2ID as KEYRING_KDF;
+use crate::suite::{HASH_LEN, SuiteId};
 use crate::{Error, Identity, Result};
 use data_encoding::BASE64_NOPAD;
 use serde_json::{Map, Value, json};
 
 /// The only keyring KDF suite 1 defines. It is named in the record so a later
 /// suite can change it.
-const KEYRING_KDF: &str = "argon2id";
-
 /// Any Veil record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Record {
@@ -62,18 +61,18 @@ impl Record {
             Record::Head(h) => h.canonical(),
             Record::Grant(g) => {
                 let mut w = Writer::tagged("veil/grant-record/v1");
-                w.u8(g.suite).bytes(&g.entries);
+                w.u8(g.suite.byte()).bytes(&g.entries);
                 w.finish()
             }
             Record::Delivery(d) => {
                 let mut w = Writer::tagged("veil/delivery-record/v1");
-                w.u8(d.suite);
+                w.u8(d.suite.byte());
                 sealed_box_canonical(&mut w, &d.sealed);
                 w.finish()
             }
             Record::Sealed(s) => {
                 let mut w = Writer::tagged("veil/sealed-record/v1");
-                w.u8(s.suite);
+                w.u8(s.suite.byte());
                 sealed_box_canonical(&mut w, &s.sealed);
                 w.u32(s.blobs.len() as u32);
                 for b in &s.blobs {
@@ -83,7 +82,7 @@ impl Record {
             }
             Record::Keyring(k) => {
                 let mut w = Writer::tagged("veil/keyring-record/v1");
-                w.u8(k.suite).str(KEYRING_KDF);
+                w.u8(k.suite.byte()).str(KEYRING_KDF);
                 w.u32(k.kdf.mem_kib).u32(k.kdf.iterations).u32(k.kdf.parallelism).raw(&k.kdf.salt);
                 sealed_box_canonical(&mut w, &k.sealed);
                 w.finish()
@@ -93,8 +92,8 @@ impl Record {
     }
 
     /// SHA-384 of the canonical bytes: what the index lists.
-    pub fn hash(&self) -> [u8; HASH_LEN] {
-        sha384(&[&self.canonical()])
+    pub fn hash(&self, suite: SuiteId) -> [u8; HASH_LEN] {
+        hash(suite, &[&self.canonical()])
     }
 
     /// Blobs this record references, which the host must keep.
@@ -110,7 +109,7 @@ impl Record {
     pub fn to_json(&self) -> Value {
         let mut m = match self {
             Record::Key(k) => json!({
-                "suite": k.suite,
+                "suite": k.suite.byte(),
                 "verificationKey": bytes(&k.verification_key),
                 "encryptionKey": bytes(&k.encryption_key),
                 "seq": k.seq,
@@ -122,7 +121,7 @@ impl Record {
             }),
             Record::Head(h) => {
                 let mut v = json!({
-                    "suite": h.suite,
+                    "suite": h.suite.byte(),
                     "identity": bytes(&h.identity.0),
                     "counter": h.counter,
                     "locator": h.locator,
@@ -134,14 +133,14 @@ impl Record {
                 }
                 v
             }
-            Record::Grant(g) => json!({ "suite": g.suite, "entries": bytes(&g.entries) }),
+            Record::Grant(g) => json!({ "suite": g.suite.byte(), "entries": bytes(&g.entries) }),
             Record::Delivery(d) => {
-                let mut v = json!({ "suite": d.suite });
+                let mut v = json!({ "suite": d.suite.byte() });
                 put_box(&mut v, &d.sealed);
                 v
             }
             Record::Sealed(s) => {
-                let mut v = json!({ "suite": s.suite });
+                let mut v = json!({ "suite": s.suite.byte() });
                 put_box(&mut v, &s.sealed);
                 v["blobs"] = s
                     .blobs
@@ -152,7 +151,7 @@ impl Record {
             }
             Record::Keyring(k) => {
                 let mut v = json!({
-                    "suite": k.suite,
+                    "suite": k.suite.byte(),
                     "kdf": {
                         "alg": KEYRING_KDF,
                         "memKib": k.kdf.mem_kib,
@@ -328,8 +327,9 @@ fn get_arr<'a>(o: &'a Map<String, Value>, k: &'static str) -> Result<&'a Vec<Val
     o.get(k).and_then(|v| v.as_array()).ok_or(Error::Malformed(k))
 }
 
-fn suite(o: &Map<String, Value>) -> Result<u8> {
+/// Reads a record's suite byte. Fails with `UnsupportedSuite` for a suite
+/// this build does not have, so every record in memory names one it does.
+fn suite(o: &Map<String, Value>) -> Result<SuiteId> {
     let s = u8::try_from(get_u64(o, "suite")?).map_err(|_| Error::Malformed("suite"))?;
-    crate::suite::check(s)?;
-    Ok(s)
+    SuiteId::new(s)
 }

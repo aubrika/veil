@@ -13,16 +13,17 @@ use crate::owner::{ReaderKey, ack_rkey, require_listed};
 use crate::{ClientError, Result};
 use std::collections::BTreeSet;
 use veil_core::delivery::Delivery;
-use veil_core::head::Index;
+use veil_core::head::{Head, Index};
+use veil_core::keyrecord::KeyRecord;
 use veil_core::keyring::{Bytes, DeliveredKey, Keyring, PairKeyEntry, Succession};
 use veil_core::keys::{DecryptionKey, EncryptionKey};
 use veil_core::link::{LinkRecord, PrivateAck};
-use veil_core::lock::candidate_locks;
+use veil_core::lock::{CandidateLock, candidate_locks};
 use veil_core::nsid;
 use veil_core::record::Record;
 use veil_core::seal::{Part, Position};
 use veil_core::sealed::{SealedBlobRef, open_blob, open_content};
-use veil_core::{Address, Identity, ReaderId};
+use veil_core::{Address, Identity, ReaderId, SuiteId};
 use zeroize::Zeroizing;
 
 /// A reader: their root identity (or bare-key id) and decryption keys,
@@ -34,9 +35,9 @@ pub struct Me {
 }
 
 impl Me {
-    /// A reader with no Veil, addressed by a bare ML-KEM-1024 key.
+    /// A reader with no Veil, addressed by a bare encryption key.
     pub fn bare(dk: DecryptionKey) -> Self {
-        Me { id: veil_core::address::reader_id_of_bare_key(&dk.encryption_key().0), keys: vec![dk] }
+        Me { id: veil_core::address::reader_id_of_bare_key(dk.suite(), &dk.encryption_key().0), keys: vec![dk] }
     }
 }
 
@@ -77,6 +78,8 @@ pub struct OpenedRecord {
     /// The keys the record's lock was built from.
     pub lock_keys: Vec<LockKey>,
     pub blobs: Vec<SealedBlobRef>,
+    /// The suite the record is sealed under.
+    pub suite: SuiteId,
     /// The lock that opened the record, kept so that its blobs can be opened.
     lock: Zeroizing<[u8; 32]>,
 }
@@ -87,6 +90,9 @@ pub struct Opened {
     pub identity: Identity,
     /// The first identity in the succession chain.
     pub root: Identity,
+    /// The suite of the Veil's key record and head. A caller with a view on
+    /// which suites it still trusts applies it here.
+    pub suite: SuiteId,
     /// The repository the Veil was read from.
     pub did: String,
     /// False if this Veil has only been reached through a bare DID, and never
@@ -125,7 +131,7 @@ impl Opened {
     /// the keyring pinned on earlier visits, so a host cannot hand over an
     /// encryption key the reader has since replaced.
     pub fn reader_key(&self) -> ReaderKey {
-        ReaderKey { id: self.root, encryption_key: self.encryption_key.clone(), bare: false }
+        ReaderKey { id: self.root, suite: self.suite, encryption_key: self.encryption_key.clone(), bare: false }
     }
 
     /// Fetches and opens blob `i` of an opened record.
@@ -133,13 +139,8 @@ impl Opened {
         let r = rec.blobs.get(i).ok_or_else(|| ClientError::NotFound("blob".into()))?;
         let bytes = host.get_blob(&self.did, &r.blob.cid)?;
         let coll = nsid::sealed();
-        let pos = Position {
-            suite: veil_core::suite::SUITE_1,
-            author: &self.root,
-            collection: &coll,
-            rkey: &rec.rkey,
-            part: Part::Record,
-        };
+        let pos =
+            Position { suite: rec.suite, author: &self.root, collection: &coll, rkey: &rec.rkey, part: Part::Record };
         Ok(open_blob(&rec.lock, &pos, i as u32, r, &bytes)?)
     }
 }
@@ -186,18 +187,39 @@ pub fn fetch_reader_key(host: &impl Host, address: &Address) -> Result<ReaderKey
     let Some(Record::Head(head)) = fetch_record(host, did, &nsid::head(), nsid::SELF)? else {
         return Err(ClientError::NotFound("head".into()));
     };
+    require_one_suite(&kr, &head)?;
     head.verify(&v.verification_key, 0)?;
     let blob = head.index_blob.as_ref().ok_or_else(|| ClientError::Invalid("head has no index".into()))?;
     let index = head.check_index(&host.get_blob(did, &blob.cid)?)?;
-    require_listed(&index, &Record::Key(kr), nsid::SELF)?;
-    Ok(ReaderKey { id: v.root, encryption_key: v.encryption_key, bare: false })
+    let suite = kr.suite;
+    require_listed(suite, &index, &Record::Key(kr), nsid::SELF)?;
+    Ok(ReaderKey { id: v.root, suite, encryption_key: v.encryption_key, bare: false })
+}
+
+/// Fails unless the head is of the key record's suite.
+///
+/// The key record's suite is the one the Veil's identity commits to (the
+/// suite byte is hashed into it). A head of another suite would have its
+/// signature and its index checked with that other suite's algorithms, so a
+/// host could move a Veil's integrity onto the weakest suite a reader has.
+fn require_one_suite(key_record: &KeyRecord, head: &Head) -> Result<()> {
+    if head.suite != key_record.suite {
+        return Err(ClientError::Invalid(format!(
+            "the head is of suite {} and the key record of suite {}",
+            head.suite.byte(),
+            key_record.suite.byte()
+        )));
+    }
+    Ok(())
 }
 
 /// Records of one collection that the index covers, with any it lists that
-/// the host did not serve.
+/// the host did not serve. `suite` is the suite of the head the index
+/// belongs to.
 fn covered(
     host: &impl Host,
     did: &str,
+    suite: SuiteId,
     index: &Index,
     collection: &str,
     withheld: &mut Vec<(String, String)>,
@@ -209,7 +231,7 @@ fn covered(
         // A record that does not parse, or whose hash is not the one the index
         // lists, is not covered.
         let record =
-            Record::from_json(collection, &json).ok().filter(|r| index.get(collection, &rkey) == Some(&r.hash()));
+            Record::from_json(collection, &json).ok().filter(|r| index.get(collection, &rkey) == Some(&r.hash(suite)));
         match record {
             Some(r) => {
                 seen.insert(rkey.clone());
@@ -311,6 +333,8 @@ pub fn open_veil(
     let Some(Record::Head(head)) = fetch_record(host, &did, &nsid::head(), nsid::SELF)? else {
         return Err(ClientError::NotFound("head".into()));
     };
+    require_one_suite(&kr, &head)?;
+    let suite = head.suite;
     let seen = keyring.veil(&pinned).map(|e| e.head_counter).unwrap_or(0);
     head.verify(&checked.verification_key, seen)?;
     // Record what we learned before going further. On a first visit this
@@ -336,6 +360,7 @@ pub fn open_veil(
     let mut opened = Opened {
         identity: id,
         root,
+        suite,
         did: did.clone(),
         verified,
         mirror: head.locator != did,
@@ -359,7 +384,7 @@ pub fn open_veil(
     // The head must list the key record it was checked with. An earlier key
     // record is still validly signed, and a reader who has not seen a later
     // one cannot otherwise tell it has been replaced.
-    require_listed(&index, &Record::Key(kr.clone()), nsid::SELF)?;
+    require_listed(suite, &index, &Record::Key(kr.clone()), nsid::SELF)?;
 
     // Steps 3 and 4: find our pair keys and open our deliveries. This goes
     // around at most twice: the second time after a granted pair key from an
@@ -369,28 +394,28 @@ pub fn open_veil(
         // unwrap(): the entry was created or rekeyed to `id` in step 2.
         let holds_granted = keyring.veil(&id).unwrap().pair_keys.iter().any(|p| !p.matched);
         if !holds_granted && !scanned {
-            scan_grants(host, &did, &index, keyring, me, &id, &root, &mut opened)?;
+            scan_grants(host, &did, suite, &index, keyring, me, &id, &root, &mut opened)?;
             scanned = true;
         }
         let pair_keys: Vec<PairKeyEntry> = keyring.veil(&id).unwrap().pair_keys.clone();
         let deliveries: Vec<(String, Record)> = if opts.fetch_one_delivery {
             let mut found = Vec::new();
             for p in &pair_keys {
-                let rkey = Delivery::rkey(veil_core::suite::SUITE_1, &p.key.0, &root);
+                let rkey = Delivery::rkey(suite, &p.key.0, &root);
                 if let Some(r) = fetch_record(host, &did, &nsid::delivery(), &rkey)?
-                    && index.get(&nsid::delivery(), &rkey) == Some(&r.hash())
+                    && index.get(&nsid::delivery(), &rkey) == Some(&r.hash(suite))
                 {
                     found.push((rkey, r));
                 }
             }
             found
         } else {
-            covered(host, &did, &index, &nsid::delivery(), &mut opened.withheld, &mut opened.uncovered)?
+            covered(host, &did, suite, &index, &nsid::delivery(), &mut opened.withheld, &mut opened.uncovered)?
         };
         let mut keys: Vec<DeliveredKey> = Vec::new();
         let mut opened_with_granted = false;
         for p in &pair_keys {
-            let rkey = Delivery::rkey(veil_core::suite::SUITE_1, &p.key.0, &root);
+            let rkey = Delivery::rkey(suite, &p.key.0, &root);
             let Some((_, Record::Delivery(record))) = deliveries.iter().find(|(r, _)| *r == rkey) else {
                 continue;
             };
@@ -441,12 +466,20 @@ pub fn open_veil(
         add(g.key.0, LockKey::Group);
     }
     let keys: Vec<[u8; 32]> = candidates.iter().map(|c| c.key).collect();
-    let locks = candidate_locks(veil_core::suite::SUITE_1, &keys);
-    let sealed = covered(host, &did, &index, &nsid::sealed(), &mut opened.withheld, &mut opened.uncovered)?;
+    // A lock depends on its record's suite, so the candidate locks are built
+    // once for each suite the sealed records turn out to use. That is one
+    // suite, except while an owner is moving from one to the next.
+    let mut locks_by_suite: Vec<(SuiteId, Vec<CandidateLock>)> = Vec::new();
+    let sealed = covered(host, &did, suite, &index, &nsid::sealed(), &mut opened.withheld, &mut opened.uncovered)?;
     opened.sealed_total = index.rkeys(&nsid::sealed()).count();
     let coll = nsid::sealed();
     for (rkey, rec) in sealed {
         let Record::Sealed(s) = rec else { continue };
+        if !locks_by_suite.iter().any(|(id, _)| *id == s.suite) {
+            locks_by_suite.push((s.suite, candidate_locks(s.suite, &keys)));
+        }
+        // unwrap(): the entry for this suite was added just above.
+        let locks = &locks_by_suite.iter().find(|(id, _)| *id == s.suite).unwrap().1;
         let Some(candidate) = locks.iter().find(|c| s.sealed.matches(s.suite, &c.lock)) else {
             continue;
         };
@@ -458,6 +491,7 @@ pub fn open_veil(
                 content,
                 lock_keys: candidate.key_indices.iter().map(|&i| candidates[i].source.clone()).collect(),
                 blobs: s.blobs,
+                suite: s.suite,
                 lock: lock.clone(),
             });
         }
@@ -479,6 +513,7 @@ struct CandidateKey {
 fn scan_grants(
     host: &impl Host,
     did: &str,
+    suite: SuiteId,
     index: &Index,
     keyring: &mut Keyring,
     me: &Me,
@@ -486,7 +521,7 @@ fn scan_grants(
     root: &Identity,
     opened: &mut Opened,
 ) -> Result<()> {
-    let pages = covered(host, did, index, &nsid::grant(), &mut opened.withheld, &mut opened.uncovered)?;
+    let pages = covered(host, did, suite, index, &nsid::grant(), &mut opened.withheld, &mut opened.uncovered)?;
     // Try every decryption key we have, so that a grant made to a key we
     // have since rotated is still found.
     for (_, rec) in pages {
@@ -532,7 +567,7 @@ pub fn check_link(
             let o = open_veil(host, keyring, me, &Target::Address(addr.clone()), &OpenOptions::default())?;
             let rkey = ack_rkey(account);
             let acknowledged = match fetch_record(host, &o.did, &nsid::link(), &rkey)? {
-                Some(r) if o.index.get(&nsid::link(), &rkey) == Some(&r.hash()) => {
+                Some(r) if o.index.get(&nsid::link(), &rkey) == Some(&r.hash(o.suite)) => {
                     r == Record::Link(LinkRecord::Acknowledgement { account: account.to_string() })
                 }
                 _ => false,

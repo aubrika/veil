@@ -14,7 +14,7 @@ use veil_core::keys::{DecryptionKey, SigningKey};
 use veil_core::lock::lock;
 use veil_core::record::Record;
 use veil_core::sealed::BlobRef;
-use veil_core::suite::{SIGNATURE_LEN, SUITE_1};
+use veil_core::suite::{SIGNATURE_LEN, SUITE};
 use veil_core::{Address, Error, OsRng, nsid};
 use veil_tests::memory::{MemoryHost, MemoryRepo, RepoState};
 
@@ -63,11 +63,11 @@ fn publish_veil(host: &MemoryHost, did: &str, sk: &SigningKey, key_record: KeyRe
     let repo = host.create_repo(did);
     let mut index = Index::default();
     let key = Record::Key(key_record);
-    index.put(&nsid::key(), "self", key.hash());
+    index.put(&nsid::key(), "self", key.hash(SUITE));
     let mut writes = vec![Write::Create { collection: nsid::key(), rkey: "self".into(), value: key.to_json() }];
     for collection in [nsid::grant(), nsid::delivery(), nsid::sealed()] {
         for (rkey, json) in source.map(|s| host.list_records(s, &collection).unwrap()).unwrap_or_default() {
-            index.put(&collection, &rkey, Record::from_json(&collection, &json).unwrap().hash());
+            index.put(&collection, &rkey, Record::from_json(&collection, &json).unwrap().hash(SUITE));
             writes.push(Write::Create { collection: collection.clone(), rkey, value: json });
         }
     }
@@ -202,7 +202,7 @@ fn removed_reader(host: &MemoryHost, store: KeyringStore) -> Removed {
 fn locked_by(host: &MemoryHost, did: &str, rkey: &str, key: &[u8; 32]) -> bool {
     let json = host.get_record(did, &nsid::sealed(), rkey).unwrap().unwrap();
     let Record::Sealed(s) = Record::from_json(&nsid::sealed(), &json).unwrap() else { unreachable!() };
-    s.sealed.matches(SUITE_1, &lock(SUITE_1, &[key]).unwrap())
+    s.sealed.matches(SUITE, &lock(SUITE, &[key]).unwrap())
 }
 
 /// Finding 2. A keyring saved before a reader was removed still lists that

@@ -1,12 +1,12 @@
 //! Identities and addresses.
 //!
-//! A Veil's identity is SHA-384(suite || ML-DSA verification key). An address
-//! is that identity plus an optional locator (the DID of the repository that
-//! currently hosts it). A reader addressed by a bare ML-KEM key, with no Veil,
-//! is identified by SHA-384 of that key.
+//! A Veil's identity is the suite's hash of (suite byte || verification key).
+//! An address is that identity plus an optional locator (the DID of the
+//! repository that currently hosts it). A reader addressed by a bare
+//! encryption key, with no Veil, is identified by the suite's hash of that key.
 
-use crate::kdf::{label, sha384};
-use crate::suite::HASH_LEN;
+use crate::kdf::{format_hash, hash, label};
+use crate::suite::{HASH_LEN, SuiteId};
 use crate::{Error, Result};
 use data_encoding::BASE32_NOPAD;
 use std::fmt;
@@ -16,9 +16,9 @@ use std::fmt;
 pub struct Identity(pub [u8; HASH_LEN]);
 
 impl Identity {
-    /// SHA-384(suite || verification key).
-    pub fn of_verification_key(suite: u8, vk: &[u8]) -> Self {
-        Identity(sha384(&[&[suite], vk]))
+    /// The suite's hash of (suite byte || verification key).
+    pub fn of_verification_key(suite: SuiteId, vk: &[u8]) -> Self {
+        Identity(hash(suite, &[&[suite.byte()], vk]))
     }
     pub fn as_bytes(&self) -> &[u8; HASH_LEN] {
         &self.0
@@ -39,23 +39,23 @@ impl fmt::Debug for Identity {
 }
 
 /// Whom a grant or pair key is addressed to: a Veil identity, or the hash of a
-/// bare ML-KEM-1024 key. Both are 48 bytes and are used identically in
+/// bare encryption key. Both are 48 bytes and are used identically in
 /// derivations; the two cannot collide because the hashed inputs differ in
-/// length (1 + 2592 bytes against 1568 bytes).
+/// length (in suite 1, 1 + 2592 bytes against 1568 bytes).
 pub type ReaderId = Identity;
 
-/// The reader id of a reader addressed by a bare ML-KEM-1024 key: SHA-384 of
-/// that key.
-pub fn reader_id_of_bare_key(kem_public_key: &[u8]) -> ReaderId {
-    Identity(sha384(&[kem_public_key]))
+/// The reader id of a reader addressed by a bare encryption key of `suite`:
+/// the suite's hash of that key.
+pub fn reader_id_of_bare_key(suite: SuiteId, kem_public_key: &[u8]) -> ReaderId {
+    Identity(hash(suite, &[kem_public_key]))
 }
 
 /// A Veil's identity, and optionally the DID of the repository that hosts it.
 ///
 /// Written as `veil:` + base32(identity || checksum), lowercase, no padding,
 /// optionally followed by `@` and the locator DID. The checksum is the first 4
-/// bytes of SHA-384(label || identity), so a mistyped address is rejected
-/// instead of naming a different Veil.
+/// bytes of the format hash of (label || identity), so a mistyped address is
+/// rejected instead of naming a different Veil.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Address {
     pub identity: Identity,
@@ -67,7 +67,7 @@ pub const ADDRESS_PREFIX: &str = "veil:";
 const CHECKSUM_LEN: usize = 4;
 
 fn checksum(id: &Identity) -> [u8; CHECKSUM_LEN] {
-    let hash = sha384(&[label::ADDRESS_CHECKSUM.as_bytes(), &id.0]);
+    let hash = format_hash(&[label::ADDRESS_CHECKSUM.as_bytes(), &id.0]);
     let mut c = [0u8; CHECKSUM_LEN];
     c.copy_from_slice(&hash[..CHECKSUM_LEN]);
     c

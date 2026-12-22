@@ -13,9 +13,12 @@ veil-core = { path = "crates/veil-core" }
 veil-client = { path = "crates/veil-client" }
 veil-tests = { path = "tests/veil-tests" }
 hpke-rs = { version = "0.8.3", features = ["draft-ietf-hpke-pq", "libcrux"] }
+hpke-rs-crypto = "0.8.1"
 libcrux-ml-dsa = "0.0.13"
 libcrux-ml-kem = "0.0.13"
 sha2 = "0.11"
+sha3 = "0.11"
+chacha20poly1305 = "0.11"
 hkdf = "0.13"
 aes-gcm = "0.11"
 argon2 = "0.6"

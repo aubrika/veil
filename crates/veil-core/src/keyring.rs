@@ -8,8 +8,10 @@
 //! derived from a recovery passphrase with Argon2id. The Argon2id parameters
 //! are stored in the record, so they can change without a format change.
 
+use crate::kdf::{format_hash, label};
 use crate::seal::{LENGTH_PREFIX_LEN, Part, Position, SealedBox, pad, unpad};
-use crate::suite::*;
+use crate::suite::backends::password::argon2id;
+use crate::suite::{KEM_SEED_LEN, SIGNING_SEED_LEN, SUITE, SuiteId, TAG_LEN};
 use crate::{Error, Identity, Result, Rng};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -45,6 +47,10 @@ pub type B16 = Bytes<16>;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct Keyring {
     pub version: u32,
+    /// The suite byte of the holder's own keys below. Left out of the CBOR
+    /// for suite 1, so keyrings written before this field existed still read.
+    #[serde(default = "suite_1_byte", skip_serializing_if = "is_suite_1_byte")]
+    pub suite: u8,
     /// Rises on every write. A device never replaces its local keyring with a
     /// stored copy whose counter is lower.
     pub counter: u64,
@@ -64,7 +70,7 @@ pub struct Keyring {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct OwnKeys {
-    pub signing_seed: B32,
+    pub signing_seed: Bytes<SIGNING_SEED_LEN>,
     #[serde(with = "serde_bytes")]
     pub decryption_seed: Vec<u8>,
     pub pair_root: B32,
@@ -76,7 +82,7 @@ pub struct OwnKeys {
     pub locator: String,
     /// Decryption keys replaced by a later key record, kept so grants
     /// addressed to them can still be opened.
-    pub retired_decryption_seeds: Vec<Bytes<64>>,
+    pub retired_decryption_seeds: Vec<Bytes<KEM_SEED_LEN>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
@@ -96,6 +102,14 @@ pub struct Audience {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn suite_1_byte() -> u8 {
+    crate::suite::SUITE_1.byte()
+}
+
+fn is_suite_1_byte(b: &u8) -> bool {
+    *b == suite_1_byte()
 }
 
 /// A reader the holder has granted to.
@@ -201,6 +215,7 @@ impl Keyring {
     pub fn new() -> Self {
         Keyring {
             version: KEYRING_VERSION,
+            suite: SUITE.byte(),
             counter: 0,
             own: None,
             audiences: vec![],
@@ -282,20 +297,13 @@ impl KdfParams {
     /// Derives the keyring key from the recovery passphrase. Refuses
     /// parameters above the `MAX_KDF_*` limits.
     pub fn derive(&self, passphrase: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
-        use argon2::{Algorithm, Argon2, Params, Version};
         if self.mem_kib > MAX_KDF_MEM_KIB
             || self.iterations > MAX_KDF_ITERATIONS
             || self.parallelism > MAX_KDF_PARALLELISM
         {
             return Err(Error::Keyring("Argon2id parameters above the limit this client accepts".into()));
         }
-        let params = Params::new(self.mem_kib, self.iterations, self.parallelism, Some(32))
-            .map_err(|e| Error::Keyring(e.to_string()))?;
-        let mut out = Zeroizing::new([0u8; 32]);
-        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password_into(passphrase, &self.salt, &mut out[..])
-            .map_err(|e| Error::Keyring(e.to_string()))?;
-        Ok(out)
+        argon2id(self.mem_kib, self.iterations, self.parallelism, &self.salt, passphrase)
     }
 }
 
@@ -313,7 +321,6 @@ impl KdfParams {
 pub struct RecoveryKey(Zeroizing<[u8; 32]>);
 
 pub const RECOVERY_PREFIX: &str = "veil-recovery:";
-const RECOVERY_CHECKSUM_LABEL: &str = "veil/recovery/v1";
 const RECOVERY_CHECKSUM_LEN: usize = 4;
 
 impl RecoveryKey {
@@ -327,7 +334,7 @@ impl RecoveryKey {
     }
 
     fn checksum(secret: &[u8; 32]) -> [u8; RECOVERY_CHECKSUM_LEN] {
-        let hash = crate::kdf::sha384(&[RECOVERY_CHECKSUM_LABEL.as_bytes(), secret]);
+        let hash = format_hash(&[label::RECOVERY_CHECKSUM.as_bytes(), secret]);
         let mut c = [0u8; RECOVERY_CHECKSUM_LEN];
         c.copy_from_slice(&hash[..RECOVERY_CHECKSUM_LEN]);
         c
@@ -382,7 +389,7 @@ impl std::fmt::Display for RecoveryKey {
 /// The `<ns>.keyring` record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringRecord {
-    pub suite: u8,
+    pub suite: SuiteId,
     pub kdf: KdfParams,
     pub sealed: SealedBox,
 }
@@ -402,17 +409,16 @@ impl KeyringRecord {
         let pt = pad(&cbor, steps * KEYRING_STEP - TAG_LEN)?;
         let collection = crate::nsid::keyring();
         let pos = Position {
-            suite: SUITE_1,
+            suite: SUITE,
             author: owner,
             collection: &collection,
             rkey: crate::nsid::SELF,
             part: Part::Record,
         };
-        Ok(KeyringRecord { suite: SUITE_1, kdf, sealed: SealedBox::seal(SUITE_1, key, &pos.aad(), &pt, rng) })
+        Ok(KeyringRecord { suite: SUITE, kdf, sealed: SealedBox::seal(SUITE, key, &pos.aad(), &pt, rng) })
     }
 
     pub fn open(&self, key: &[u8; 32], owner: &Identity) -> Result<Keyring> {
-        check(self.suite)?;
         if self.sealed.ciphertext.is_empty() || !self.sealed.ciphertext.len().is_multiple_of(KEYRING_STEP) {
             return Err(Error::Malformed("keyring size"));
         }

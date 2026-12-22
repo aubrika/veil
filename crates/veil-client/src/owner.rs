@@ -14,7 +14,7 @@ use veil_core::address::{random_rkey, reader_id_of_bare_key, rkey_from_bytes};
 use veil_core::delivery::{DELIVERY_SLOTS, Delivery, KeyEntry};
 use veil_core::grant::{GrantPage, seal_entry};
 use veil_core::head::{Head, Index, RecordPath};
-use veil_core::kdf::sha384;
+use veil_core::kdf::{format_hash, label};
 use veil_core::keyrecord::{KeyRecord, VerifiedKey};
 use veil_core::keyring::{
     Audience, Bytes, CatalogEntry, KEYRING_STEP, KdfParams, Keyring, KeyringRecord, LockPart, OwnKeys, PairKeyEntry,
@@ -28,8 +28,8 @@ use veil_core::pair::{granted_pair_key, matched_pair_key};
 use veil_core::record::Record;
 use veil_core::seal::{Part, Position};
 use veil_core::sealed::{SealedBlobRef, SealedRecord, open_blob, open_content, seal_blob, seal_content};
-use veil_core::suite::{GRANT_ENTRIES_PER_PAGE, SUITE_1, TAG_LEN};
-use veil_core::{Address, Identity, ReaderId, Rng};
+use veil_core::suite::{GRANT_ENTRIES_PER_PAGE, SUITE, TAG_LEN};
+use veil_core::{Address, Identity, ReaderId, Rng, SuiteId};
 use zeroize::Zeroizing;
 
 /// The random identifier of an audience in this holder's keyring. It never
@@ -75,11 +75,13 @@ impl KeyRef {
 }
 
 /// A reader to grant to: a Veil (identity checked from its key record, see
-/// [`crate::reader::fetch_reader_key`]) or a bare ML-KEM-1024 key.
+/// [`crate::reader::fetch_reader_key`]) or a bare encryption key.
 #[derive(Clone, Debug)]
 pub struct ReaderKey {
     /// The reader's root identity, or the hash of the bare key.
     pub id: ReaderId,
+    /// The suite the encryption key belongs to.
+    pub suite: SuiteId,
     pub encryption_key: EncryptionKey,
     /// True for a bare key, which has no Veil and so no key record or
     /// identity behind it.
@@ -87,8 +89,9 @@ pub struct ReaderKey {
 }
 
 impl ReaderKey {
+    /// A bare key of the suite this build writes.
     pub fn bare(encryption_key: EncryptionKey) -> Self {
-        ReaderKey { id: reader_id_of_bare_key(&encryption_key.0), encryption_key, bare: true }
+        ReaderKey { id: reader_id_of_bare_key(SUITE, &encryption_key.0), suite: SUITE, encryption_key, bare: true }
     }
 }
 
@@ -386,6 +389,13 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         let dk = DecryptionKey::from_seed(
             own.decryption_seed.as_slice().try_into().map_err(|_| ClientError::Invalid("decryption seed".into()))?,
         );
+        if keyring.suite != SUITE.byte() {
+            return Err(ClientError::Invalid(format!(
+                "this keyring's keys are of suite {}, and this build writes suite {}",
+                keyring.suite,
+                SUITE.byte()
+            )));
+        }
         let checked = match checked {
             Some(checked) => {
                 // Checked against the identity the caller gave. It must also
@@ -551,7 +561,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             .get_record(&self.repo.did(), collection, rkey)?
             .ok_or_else(|| ClientError::NotFound(format!("{collection}/{rkey}")))?;
         let r = Record::from_json(collection, &v)?;
-        if self.committed.get(collection, rkey) != Some(&r.hash()) {
+        if self.committed.get(collection, rkey) != Some(&r.hash(SUITE)) {
             return Err(veil_core::Error::NotInIndex(format!("{collection}/{rkey}")).into());
         }
         Ok(r)
@@ -649,7 +659,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                 Staged::Put(record) => {
                     let exists = idx.get(collection, rkey).is_some();
                     writes.push(create_or_update(exists, collection, rkey, record.to_json()));
-                    idx.put(collection, rkey, record.hash());
+                    idx.put(collection, rkey, record.hash(SUITE));
                 }
                 Staged::Delete => {
                     if idx.get(collection, rkey).is_some() {
@@ -678,7 +688,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                 let collection = nsid::keyring();
                 let exists = idx.get(&collection, nsid::SELF).is_some();
                 writes.push(create_or_update(exists, &collection, nsid::SELF, rec.to_json()));
-                idx.put(&collection, nsid::SELF, rec.hash());
+                idx.put(&collection, nsid::SELF, rec.hash(SUITE));
             }
             let blob = self.repo.upload_blob(&idx.to_bytes())?;
             let head = Record::Head(Head::create(&self.sk, counter, &self.repo.did(), &idx, Some(blob), &mut self.rng));
@@ -754,19 +764,30 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     // -------------------------------------------------------------- readers
 
     fn pair_key(&self, reader: &ReaderId, epoch: u32) -> Zeroizing<Key> {
-        granted_pair_key(SUITE_1, &self.own().pair_root.0, &self.root(), reader, epoch)
+        granted_pair_key(SUITE, &self.own().pair_root.0, &self.root(), reader, epoch)
     }
 
     /// Writes a grant for a reader if they have none, and their delivery
     /// record. The reader does nothing and need not be online.
+    ///
+    /// The reader's keys must be of the suite this build writes. A grant is
+    /// sealed with the reader's suite, and granting across suites is not
+    /// built yet.
     pub fn add_reader(&mut self, reader: &ReaderKey) -> Result<()> {
+        if reader.suite != SUITE {
+            return Err(ClientError::Invalid(format!(
+                "the reader's keys are of suite {}, and this build grants only to suite {}",
+                reader.suite.byte(),
+                SUITE.byte()
+            )));
+        }
         let epoch = match self.reader_state(&reader.id) {
             Some(s) if s.grant_page.is_some() => return Ok(()),
             Some(s) => s.epoch,
             None => 0,
         };
         let pk = self.pair_key(&reader.id, epoch);
-        let entry = seal_entry(SUITE_1, &reader.encryption_key, &self.root(), &reader.id, &pk)?;
+        let entry = seal_entry(SUITE, &reader.encryption_key, &self.root(), &reader.id, &pk)?;
 
         // Find a grant page with a free slot, or start a new page. The pages
         // are the committed ones and any staged since, less any staged for
@@ -788,7 +809,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                 Record::Grant(g) => (rkey.clone(), g),
                 _ => unreachable!(),
             },
-            None => (random_rkey(&mut self.rng), GrantPage::random(SUITE_1, &mut self.rng)),
+            None => (random_rkey(&mut self.rng), GrantPage::random(SUITE, &mut self.rng)),
         };
 
         // Put the entry in a random free slot.
@@ -796,7 +817,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         let free: Vec<u32> = (0..GRANT_ENTRIES_PER_PAGE as u32).filter(|s| !taken.contains(s)).collect();
         let random_byte = self.rng.array::<1>()[0] as usize;
         let slot = free[random_byte % free.len()];
-        page.set_entry(slot as usize, &entry);
+        page.set_entry(slot as usize, &entry)?;
         self.stage(Record::Grant(page), &page_rkey);
         let state = ReaderState {
             id: Bytes(reader.id.0),
@@ -864,7 +885,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             .collect();
         let d = Delivery { keys };
         for pk in self.delivery_pair_keys(reader) {
-            let (rkey, rec) = d.seal(SUITE_1, &pk, &self.root(), &mut self.rng)?;
+            let (rkey, rec) = d.seal(SUITE, &pk, &self.root(), &mut self.rng)?;
             self.stage(Record::Delivery(rec), &rkey);
         }
         Ok(())
@@ -953,7 +974,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             .map(|a| AudienceId(a.id.0))
             .collect();
         for pk in self.delivery_pair_keys(reader) {
-            let rkey = Delivery::rkey(SUITE_1, &pk, &self.root());
+            let rkey = Delivery::rkey(SUITE, &pk, &self.root());
             self.stage_delete(&nsid::delivery(), &rkey);
         }
         let reader_part = reader.0.to_vec();
@@ -1015,8 +1036,8 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// Nothing public is written.
     pub fn import_match(&mut self, other: &Identity, other_root: &Identity, shared: &[u8; 32]) {
         let me = self.root();
-        let incoming = matched_pair_key(SUITE_1, shared, other_root, &me);
-        let outgoing = matched_pair_key(SUITE_1, shared, &me, other_root);
+        let incoming = matched_pair_key(SUITE, shared, other_root, &me);
+        let outgoing = matched_pair_key(SUITE, shared, &me, other_root);
         let e = self.keyring.veil_mut(other);
         if !e.pair_keys.iter().any(|p| p.key.0 == *incoming) {
             e.pair_keys.push(PairKeyEntry { key: Bytes(*incoming), matched: true });
@@ -1032,7 +1053,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         let Some(pk) = self.outgoing_matched_key(other_root) else {
             return Ok(());
         };
-        let rkey = Delivery::rkey(SUITE_1, &pk, &self.root());
+        let rkey = Delivery::rkey(SUITE, &pk, &self.root());
         self.stage_delete(&nsid::delivery(), &rkey);
         let part = other_root.0.to_vec();
         let r = *other_root;
@@ -1084,7 +1105,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     fn lock_for(&self, refs: &[KeyRef]) -> Result<Zeroizing<Key>> {
         let keys = refs.iter().map(|r| self.resolve(r)).collect::<Result<Vec<_>>>()?;
         let refs: Vec<&Key> = keys.iter().map(|k| &**k).collect();
-        Ok(lock(SUITE_1, &refs)?)
+        Ok(lock(SUITE, &refs)?)
     }
 
     /// Publishes a sealed record under a lock of one to three keys. Returns its
@@ -1114,7 +1135,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         let l = self.lock_for(refs)?;
         let root = self.root();
         let coll = nsid::sealed();
-        let pos = Position { suite: SUITE_1, author: &root, collection: &coll, rkey, part: Part::Record };
+        let pos = Position { suite: SUITE, author: &root, collection: &coll, rkey, part: Part::Record };
         let sealed = seal_content(&l, &pos, content, &mut self.rng)?;
         let mut refs_out = Vec::new();
         for (i, b) in blobs.iter().enumerate() {
@@ -1122,7 +1143,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             let blob = self.repo.upload_blob(&sealed_blob.ciphertext)?;
             refs_out.push(SealedBlobRef { blob, salt: sealed_blob.salt, commitment: sealed_blob.commitment });
         }
-        self.stage(Record::Sealed(SealedRecord { suite: SUITE_1, sealed, blobs: refs_out }), rkey);
+        self.stage(Record::Sealed(SealedRecord { suite: SUITE, sealed, blobs: refs_out }), rkey);
         let parts: Vec<LockPart> = refs.iter().map(|r| r.to_part()).collect();
         self.keyring.catalog.retain(|c| c.rkey != rkey);
         self.keyring.catalog.push(CatalogEntry { rkey: rkey.to_string(), lock: parts });
@@ -1310,15 +1331,24 @@ struct Checked {
 /// Reads a Veil's key record, head and index from its own repository, and
 /// checks that the key record leads from `identity`, that its current key
 /// signed the head, that the index is the one the head names, and that the
-/// index lists the key record.
+/// index lists the key record. The Veil must be of the suite this build
+/// writes, since its holder is about to write to it.
 fn fetch_checked(repo: &impl Repo, identity: &Identity) -> Result<Checked> {
     let Record::Key(key_record) = get_self_record(repo, &nsid::key(), "key record")? else { unreachable!() };
     let key = key_record.verify_against(identity)?;
     let Record::Head(head) = get_self_record(repo, &nsid::head(), "head")? else { unreachable!() };
+    if key_record.suite != SUITE || head.suite != SUITE {
+        return Err(ClientError::Invalid(format!(
+            "this Veil is of suite {} (head: {}), and this build writes suite {}",
+            key_record.suite.byte(),
+            head.suite.byte(),
+            SUITE.byte()
+        )));
+    }
     head.verify(&key.verification_key, 0)?;
     let blob = head.index_blob.as_ref().ok_or_else(|| ClientError::Invalid("head has no index".into()))?;
     let index = head.check_index(&repo.get_blob(&repo.did(), &blob.cid)?)?;
-    require_listed(&index, &Record::Key(key_record.clone()), nsid::SELF)?;
+    require_listed(SUITE, &index, &Record::Key(key_record.clone()), nsid::SELF)?;
     Ok(Checked { key, key_record, head, index })
 }
 
@@ -1327,15 +1357,16 @@ fn fetch_checked(repo: &impl Repo, identity: &Identity) -> Result<Checked> {
 /// before this check.
 fn covered_keyring_record(repo: &impl Repo, index: &Index) -> Result<KeyringRecord> {
     let record = get_self_record(repo, &nsid::keyring(), "keyring record")?;
-    require_listed(index, &record, nsid::SELF)?;
+    require_listed(SUITE, index, &record, nsid::SELF)?;
     let Record::Keyring(record) = record else { unreachable!() };
     Ok(record)
 }
 
-/// Fails unless `index` lists exactly this record at `rkey`.
-pub(crate) fn require_listed(index: &Index, record: &Record, rkey: &str) -> Result<()> {
+/// Fails unless `index`, the index of a head of `suite`, lists exactly this
+/// record at `rkey`.
+pub(crate) fn require_listed(suite: SuiteId, index: &Index, record: &Record, rkey: &str) -> Result<()> {
     let collection = record.collection();
-    if index.get(&collection, rkey) != Some(&record.hash()) {
+    if index.get(&collection, rkey) != Some(&record.hash(suite)) {
         return Err(veil_core::Error::NotInIndex(format!("{collection}/{rkey}")).into());
     }
     Ok(())
@@ -1352,8 +1383,8 @@ fn create_or_update(exists: bool, collection: &str, rkey: &str, value: Value) ->
 /// The record key of a public acknowledgement: derived from the DID, so one
 /// account has at most one.
 pub fn ack_rkey(did: &str) -> String {
-    let hash = sha384(&[b"veil/link-ack-rkey/v1", did.as_bytes()]);
-    // unwrap(): a SHA-384 hash is 48 bytes, so it always has 16 to take.
+    let hash = format_hash(&[label::LINK_ACK_RKEY.as_bytes(), did.as_bytes()]);
+    // unwrap(): the hash is 48 bytes, so it always has 16 to take.
     let first_16: [u8; 16] = hash[..16].try_into().unwrap();
     rkey_from_bytes(&first_16)
 }

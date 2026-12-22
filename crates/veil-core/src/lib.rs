@@ -1,10 +1,12 @@
 //! # veil-core
 //!
-//! Record formats and cryptography for Veil, suite 1 (CNSA 2.0: ML-KEM-1024,
-//! ML-DSA-87, AES-256-GCM, SHA-384, HKDF-SHA384).
+//! Record formats and cryptography for Veil.
 //!
 //! This crate does no I/O. It turns keys and plaintext into records and back.
 //! `veil-client` moves records to and from a host.
+//!
+//! The algorithms are chosen in one file, [`suite::fusebox`]. Suite 1 is
+//! CNSA 2.0: ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384 and HKDF-SHA384.
 
 pub mod address;
 pub mod codec;
@@ -29,3 +31,4 @@ pub mod suite;
 pub use address::{Address, Identity, ReaderId};
 pub use error::{Error, Result};
 pub use rng::{OsRng, Rng};
+pub use suite::{SUITE, SUITE_1, SuiteId};

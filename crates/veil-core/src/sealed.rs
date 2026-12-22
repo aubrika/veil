@@ -8,7 +8,7 @@
 //! blob.
 
 use crate::seal::{LENGTH_PREFIX_LEN, Part, Position, SealedBox, pad, unpad};
-use crate::suite::*;
+use crate::suite::{COMMITMENT_LEN, SALT_LEN, SuiteId, TAG_LEN};
 use crate::{Error, Result, Rng};
 use zeroize::Zeroizing;
 
@@ -46,7 +46,7 @@ pub struct SealedBlobRef {
 /// A `<ns>.sealed` record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedRecord {
-    pub suite: u8,
+    pub suite: SuiteId,
     pub sealed: SealedBox,
     pub blobs: Vec<SealedBlobRef>,
 }

@@ -12,11 +12,54 @@ specification. It describes what the reference implementation does.
 - `str(s)`: `bytes(UTF-8 of s)`.
 - `tag(t)`: `str(t)`, the first field of every encoding.
 - `||`: concatenation. Fixed-length fields are written raw, with no prefix.
-- `HKDF(salt, ikm, info, L)`: HKDF-SHA384 (RFC 5869). With no salt it uses the
-  RFC's default, 48 zero bytes.
+- `H(x)`: the suite's hash. SHA-384 in suite 1.
+- `HKDF(salt, ikm, info, L)`: the suite's KDF. HKDF-SHA384 (RFC 5869) in suite
+  1. With no salt it uses the RFC's default, 48 zero bytes.
+- `FH(x)`: the format hash, SHA-384, used where no suite byte is in reach.
 - `info(label, f1, …, fn) = tag(label) || u8(suite) || bytes(f1) || … || bytes(fn)`.
 - `base32`: RFC 4648 alphabet, lowercase, no padding.
 - Suite 1 is `0x01`.
+
+## Suites
+
+A suite is six algorithms. Suite 1 is:
+
+| Part | Suite 1 |
+|---|---|
+| Hash | SHA-384 |
+| KDF | HKDF-SHA384 |
+| AEAD | AES-256-GCM |
+| Signature | ML-DSA-87 (FIPS 204), hedged, with a context string |
+| KEM | ML-KEM-1024 (FIPS 203) |
+| HPKE | base mode; KEM `0x0042` (draft-ietf-hpke-pq), KDF `0x0002`, AEAD `0x0002` |
+
+The reference implementation names them in one file,
+`crates/veil-core/src/suite/fusebox.rs`.
+
+**What every suite must share.** These lengths have no length prefix in the
+formats, so a suite cannot change them: a hash is 48 bytes, an AEAD tag is 16
+bytes, and symmetric keys, salts and commitments are 32 bytes. A suite's AEAD
+key is at most 32 bytes and its nonce at most 24. Signature, verification key,
+encryption key and KEM ciphertext lengths are the suite's own.
+
+**Which suite applies where.**
+
+| Object | Suite |
+|---|---|
+| Key record: its signature, its succession signatures, and the identities of every key in it | The key record's suite byte |
+| Head: its signature and `index_hash` | The head's suite byte, which must equal the key record's |
+| Index entries: the hash of every listed record, whatever suite byte that record carries | The head's suite |
+| Sealed, delivery and keyring records: KDF, AEAD, and the lock of a sealed record | The record's own suite byte |
+| Grant page: HPKE and the entry length | The page's suite byte, which is the suite of the keys its entries are sealed to |
+| Bare-key reader id | The suite of the bare key |
+| Address checksum, recovery key checksum, public ack record key, private link pointer | None: `FH`. These carry no suite byte, and changing their hash needs a new version of the format |
+
+A record with a suite byte the reader does not have is rejected when it is
+parsed. Suite bytes `0xF0` to `0xFF` are for tests, and no release writes one.
+
+The suite byte is hashed into the identity and written into every `info`,
+every associated data and every signed message. Nothing made under one suite
+verifies or opens under another.
 
 ## Keys and identities
 
@@ -26,15 +69,15 @@ specification. It describes what the reference implementation does.
 | Verification key | 2,592 bytes |
 | Decryption key | 64-byte ML-KEM-1024 seed `d‖z` (FIPS 203), which is also HPKE's private key under draft-ietf-hpke-pq |
 | Encryption key | 1,568 bytes, checked with FIPS 203's modulus check |
-| Identity | `SHA-384(u8(suite) ‖ verification key)` |
-| Bare-key reader id | `SHA-384(encryption key)` |
+| Identity | `H(u8(suite) ‖ verification key)` |
+| Bare-key reader id | `H(encryption key)` |
 | Root identity | The first identity in a key record's succession chain, or its own identity if it has no predecessors |
 
 All derivations and associated data use the **root** identity. Signatures and
 the head's `identity` field use the **current** identity.
 
 **Address:** `"veil:" ‖ base32(identity ‖ c)`, optionally followed by `"@" ‖ DID`.
-Here `c` is the first 4 bytes of `SHA-384("veil/address/v1" ‖ identity)`. An
+Here `c` is the first 4 bytes of `FH("veil/address/v1" ‖ identity)`. An
 address is 89 characters without the locator.
 
 **Record keys:** a random record key is 16 random bytes in base32 (26 characters).
@@ -132,9 +175,9 @@ the chain, and it is these signatures that prove it.
 tag("veil/index/v1") ‖ u32(n) ‖ n × (str(collection) ‖ str(rkey) ‖ hash(48))
 ```
 
-Entries are sorted by (collection, rkey) as byte strings. `index_hash` is
-SHA-384 of these bytes. The index covers every Veil record except the head, and
-`hash` is SHA-384 of the record's canonical bytes.
+Entries are sorted by (collection, rkey) as byte strings. `index_hash` is `H`
+of these bytes. The index covers every Veil record except the head, and `hash`
+is `H` of the record's canonical bytes. Both use the head's suite.
 
 The index must list, at `(key, "self")`, the key record whose verification key
 checked the head. An earlier key record is still validly signed, so without
@@ -168,20 +211,21 @@ A client refuses parameters above 1 GiB of memory (`memKib` 1,048,576), 16
 iterations or 16 lanes.
 
 An audience's `imported` field is true for a key someone else controls. It is
-left out of the CBOR when false.
+left out of the CBOR when false. The keyring's `suite` field is the suite byte
+of the holder's own keys. It is left out of the CBOR when it is 1.
 
 **Recovery key.** In place of a passphrase, a holder can use 32 random bytes
 `s`. Their written form is `"veil-recovery:" ‖ base32(s ‖ c)` in groups of four
 characters joined by `-`, where `c` is the first 4 bytes of
-`SHA-384("veil/recovery/v1" ‖ s)`. Case, spaces and the dashes are ignored when
+`FH("veil/recovery/v1" ‖ s)`. Case, spaces and the dashes are ignored when
 it is read. The Argon2id input is `s` itself, not the written form.
 
 ## Links
 
 ```
-private pointer = SHA-384("veil/link-pointer/v1" ‖ root ‖ nonce(32))
+private pointer = FH("veil/link-pointer/v1" ‖ root ‖ nonce(32))
 private ack     = tag("veil/link-ack/v1") ‖ str(did) ‖ nonce(32)    // plaintext of a sealed record
-public ack rkey = base32(SHA-384("veil/link-ack-rkey/v1" ‖ did)[0..16])
+public ack rkey = base32(FH("veil/link-ack-rkey/v1" ‖ did)[0..16])
 ```
 
 The pointer lives at `link/self` in the other account's repository.
