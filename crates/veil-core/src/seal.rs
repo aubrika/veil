@@ -154,6 +154,10 @@ pub enum Part {
     Blob(u32),
     /// The nested slot at this index inside the record's plaintext.
     Slot(u32),
+    /// The record's own ciphertext, when its plaintext holds nested slots.
+    /// A different value from `Record`, so that neither layout can be read
+    /// as the other.
+    Slotted,
 }
 
 impl Position<'_> {
@@ -165,6 +169,7 @@ impl Position<'_> {
             Part::Record => w.u8(0).u32(0),
             Part::Blob(i) => w.u8(1).u32(i),
             Part::Slot(i) => w.u8(2).u32(i),
+            Part::Slotted => w.u8(3).u32(0),
         };
         w.finish()
     }

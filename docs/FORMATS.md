@@ -120,8 +120,8 @@ before decrypting.
 aad = tag("veil/aad/v1") ‖ u8(suite) ‖ author_root(48) ‖ str(collection) ‖ str(rkey) ‖ u8(part) ‖ u32(index)
 ```
 
-`part` is 0 for the record itself (index 0), 1 for blob `index`, and 2 for nested
-slot `index`.
+`part` is 0 for the record itself (index 0), 1 for blob `index`, 2 for nested
+slot `index`, and 3 for a record whose plaintext holds nested slots (index 0).
 
 **Padding:** `u32(len(content)) ‖ content ‖ zeros`, up to the target plaintext
 length. Readers reject nonzero padding.
@@ -129,11 +129,47 @@ length. Readers reject nonzero padding.
 | Object | Ciphertext length, tag included |
 |---|---|
 | Sealed record | Exactly 1,024, 4,096, 16,384 or 65,536 bytes |
+| Nested slot | Exactly 256, 1,024, 4,096 or 16,384 bytes |
 | Blob | Exactly 65,536, 262,144, 1,048,576 or 4,194,304 bytes |
 | Delivery | 1,984 bytes (plaintext 1,968) |
 | Keyring | A multiple of 65,536 bytes |
 
-A nested slot is `salt ‖ commitment ‖ ciphertext`, with the size chosen by the app.
+### Records with nested slots
+
+A sealed record can hold parts under other locks than its own. Its padded
+content is then this, and it is sealed with `part` 3 where a plain record uses
+`part` 0:
+
+```
+body = u8(count) ‖ u32(slot_size) ‖ count × slot ‖ content
+slot = salt(32) ‖ commitment(32) ‖ ciphertext(slot_size)
+```
+
+- `count` is 1 to 16. `slot_size` is one of the nested slot lengths above, and
+  is the same for every slot of the record.
+- A used slot is sealed under its own lock (one to three keys, like any lock),
+  with `part` 2 and its position as `index`. Its plaintext is padded like any
+  other.
+- An unused slot is `64 + slot_size` random bytes.
+- `content` is the rest of the body: the record's main content.
+
+The record's JSON is the same as a plain sealed record's. Because the layout
+is part of the associated data, a record of one layout does not open as the
+other: a reader whose lock matches the commitment tries `part` 0, then `part` 3.
+
+A slot is inside the record's ciphertext, so its readers need the record's lock
+as well as the slot's. Whoever lacks the record's lock sees one padded
+ciphertext. Whoever has it sees `count` and `slot_size`, and cannot tell a used
+slot from an unused one or what locks any of them, in one version of the
+record or across versions, as long as the writer seals every slot again on
+every rewrite and rewrites every record with slots whenever it replaces a key,
+whether or not that key is in one of the record's locks. A writer that
+rewrote only the records under the replaced key would show a reader with only
+the record's lock that the record has a used slot, and when its audience
+changed. A record type should fix its `count` and `slot_size`, so that the
+shape says nothing about what a record holds.
+
+Blobs are sealed under the record's lock.
 
 ## Grants
 
@@ -217,8 +253,18 @@ order, sealed at `(keyring, "self")` with the owner's root identity as author.
 A client refuses parameters above 1 GiB of memory (`memKib` 1,048,576), 16
 iterations or 16 lanes.
 
+A catalog entry's `slots` field lists the lock of each nested slot of that
+record (`null` for an unused slot) and the slot size. It is left out of the
+CBOR for a record without slots.
+
 An audience's `imported` field is true for a key someone else controls. It is
-left out of the CBOR when false. The keyring's `suite` field is the suite byte
+left out of the CBOR when false.
+
+Each of an audience's `members` records what admitted the reader: a map of
+`id` (the 48-byte reader id) and `tie` (1 for a grant, 2 for a match). A
+member with no recorded tie is the reader id alone, as every member was before
+ties were recorded. When a match ends, the member leaves every audience whose
+entry for them has tie 2 or no tie. The keyring's `suite` field is the suite byte
 of the holder's own keys. It is left out of the CBOR when it is 1.
 
 **Recovery key.** In place of a passphrase, a holder can use 32 random bytes

@@ -1,13 +1,15 @@
 //! End-to-end flows on the in-memory host, including a hostile host.
 
-use veil_client::host::Repo;
+use veil_client::host::{Host, Repo};
 use veil_client::reader::{LinkStatus, LockKey, check_link, fetch_reader_key};
 use veil_client::*;
 use veil_core::delivery::kind;
 use veil_core::keyrecord::Succession;
 use veil_core::keyring::{KdfParams, Keyring};
 use veil_core::keys::DecryptionKey;
-use veil_core::{Address, OsRng, nsid};
+use veil_core::lock::lock;
+use veil_core::record::Record;
+use veil_core::{Address, Identity, OsRng, SUITE, nsid};
 use veil_tests::TestRng;
 use veil_tests::memory::{MemoryHost, MemoryRepo};
 
@@ -54,9 +56,9 @@ fn circles_two_key_locks_and_one_reader_records() {
     let work = a.create_audience(kind::CIRCLE, "work");
     let bid = grant(&host, &mut a, &b);
     let cid = grant(&host, &mut a, &c);
-    a.admit(&bid, friends).unwrap();
-    a.admit(&cid, friends).unwrap();
-    a.admit(&cid, work).unwrap();
+    a.admit(&bid, friends, Tie::Grant).unwrap();
+    a.admit(&cid, friends, Tie::Grant).unwrap();
+    a.admit(&cid, work, Tie::Grant).unwrap();
     a.publish(&[KeyRef::Audience(friends)], b"for friends", &[]).unwrap();
     a.publish(&[KeyRef::Audience(friends), KeyRef::Audience(work)], b"friends at work", &[]).unwrap();
     a.publish(&[KeyRef::Reader(bid)], b"for bob only", &[]).unwrap();
@@ -91,8 +93,8 @@ fn removal_and_revocation() {
     let circle = a.create_audience(kind::CIRCLE, "c");
     let bid = grant(&host, &mut a, &b);
     let cid = grant(&host, &mut a, &c);
-    a.admit(&bid, circle).unwrap();
-    a.admit(&cid, circle).unwrap();
+    a.admit(&bid, circle, Tie::Grant).unwrap();
+    a.admit(&cid, circle, Tie::Grant).unwrap();
     let rk = a.publish(&[KeyRef::Audience(circle)], b"before", &[b"photo bytes"]).unwrap();
     a.publish(&[KeyRef::Reader(bid)], b"bob's note", &[]).unwrap();
     a.commit().unwrap();
@@ -164,11 +166,11 @@ fn matched_keys_and_requiring_a_match() {
     let mut b = veil(&host, "did:plc:b");
     // The secret a matching protocol would leave both sides holding.
     let shared = [42u8; 32];
-    a.import_match(&b.identity(), &b.root(), &shared);
-    b.import_match(&a.identity(), &a.root(), &shared);
+    a.import_match(&b.identity(), &b.root(), &shared).unwrap();
+    b.import_match(&a.identity(), &a.root(), &shared).unwrap();
     let matches = a.import_audience(kind::APP, "matches", [9; 32]);
     let circle = a.create_audience(kind::CIRCLE, "circle");
-    a.admit(&b.root(), matches).unwrap();
+    a.admit(&b.root(), matches, Tie::Match).unwrap();
     a.publish(&[KeyRef::Matched(b.root())], b"only if matched", &[]).unwrap();
     a.publish(&[KeyRef::Audience(matches)], b"all matches", &[]).unwrap();
     a.publish(&[KeyRef::Audience(matches), KeyRef::Audience(circle)], b"matches in circle", &[]).unwrap();
@@ -180,7 +182,7 @@ fn matched_keys_and_requiring_a_match() {
     // A reader with only a granted pair key cannot open the matched-only record.
     let mut c = veil(&host, "did:plc:c");
     let cid = grant(&host, &mut a, &c);
-    a.admit(&cid, matches).unwrap();
+    a.admit(&cid, matches, Tie::Grant).unwrap();
     a.commit().unwrap();
     let oc = open(&host, &mut c, Target::Address(a.address())).unwrap();
     assert_eq!(contents(&oc), ["all matches"]);
@@ -192,12 +194,220 @@ fn matched_keys_and_requiring_a_match() {
     assert_eq!(contents(&oa), ["back to a"]);
 
     // When A ends the match, the matched-only record and B's matched delivery
-    // are deleted, so B can open nothing.
+    // are deleted, so B can open nothing. The match was B's only tie to A, so
+    // B also leaves A's audiences. The matches key here is imported: A drops
+    // B from its list and cannot replace the key.
     a.end_match(&b.root()).unwrap();
     a.commit().unwrap();
     let ob = open(&host, &mut b, Target::Address(a.address())).unwrap();
     assert!(ob.records.is_empty());
     assert_eq!(ob.sealed_total, 2);
+    let listed = a.audiences().into_iter().find(|s| s.id == matches).unwrap();
+    assert_eq!(listed.members, vec![cid]);
+    assert_eq!(a.keyring().audiences.iter().find(|x| x.id.0 == matches.0).unwrap().key.0, [9; 32]);
+    // C, who is still in the audience, reads on.
+    assert_eq!(contents(&open(&host, &mut c, Target::Address(a.address())).unwrap()), ["all matches"]);
+}
+
+/// The current key of one of an owner's audiences.
+fn audience_key(owner: &TestOwner, id: AudienceId) -> [u8; 32] {
+    owner.keyring().audiences.iter().find(|a| a.id.0 == id.0).unwrap().key.0
+}
+
+/// Returns whether a sealed record, as the host holds it, is locked by `key` alone.
+fn locked_by(host: &MemoryHost, did: &str, rkey: &str, key: &[u8; 32]) -> bool {
+    let json = host.get_record(did, &nsid::sealed(), rkey).unwrap().unwrap();
+    let Record::Sealed(s) = Record::from_json(&nsid::sealed(), &json).unwrap() else { unreachable!() };
+    s.sealed.matches(SUITE, &lock(SUITE, &[key]).unwrap())
+}
+
+/// Matches `owner` and `other` with each other.
+fn make_match(owner: &mut TestOwner, other: &mut TestOwner, shared: [u8; 32]) {
+    owner.import_match(&other.identity(), &other.root(), &shared).unwrap();
+    other.import_match(&owner.identity(), &owner.root(), &shared).unwrap();
+}
+
+/// Ending a match takes back what the match gave. The other member was
+/// delivered audience keys, and the ciphertext is public, so each of those
+/// keys is replaced and the members who remain are given the new one.
+#[test]
+fn ending_a_match_replaces_the_keys_the_match_gave() {
+    let host = MemoryHost::new();
+    let mut a = veil(&host, "did:plc:a");
+    let mut b = veil(&host, "did:plc:b");
+    let mut c = veil(&host, "did:plc:c");
+    make_match(&mut a, &mut b, [1; 32]);
+    make_match(&mut a, &mut c, [2; 32]);
+    let matches = a.create_audience(kind::APP, "matches");
+    let circle = a.create_audience(kind::CIRCLE, "circle");
+    a.admit(&b.root(), matches, Tie::Match).unwrap();
+    a.admit(&c.root(), matches, Tie::Match).unwrap();
+    a.admit(&b.root(), circle, Tie::Match).unwrap();
+    let for_matches = a.publish(&[KeyRef::Audience(matches)], b"for matches", &[]).unwrap();
+    let for_circle = a.publish(&[KeyRef::Audience(circle)], b"for the circle", &[]).unwrap();
+    a.commit().unwrap();
+    assert_eq!(
+        contents(&open(&host, &mut b, Target::Address(a.address())).unwrap()),
+        ["for matches", "for the circle"]
+    );
+    let (old_matches, old_circle) = (audience_key(&a, matches), audience_key(&a, circle));
+    assert!(locked_by(&host, "did:plc:a", &for_matches, &old_matches));
+
+    // Ending a match that does not exist changes nothing.
+    a.end_match(&Identity([7; 48])).unwrap();
+    assert_eq!(audience_key(&a, matches), old_matches);
+
+    // The match admitted B to both audiences, so B leaves both.
+    a.end_match(&b.root()).unwrap();
+    a.commit().unwrap();
+    assert!(open(&host, &mut b, Target::Address(a.address())).unwrap().records.is_empty());
+    // Neither record is still under a key B was given.
+    assert!(!locked_by(&host, "did:plc:a", &for_matches, &old_matches));
+    assert!(!locked_by(&host, "did:plc:a", &for_circle, &old_circle));
+    assert!(locked_by(&host, "did:plc:a", &for_matches, &audience_key(&a, matches)));
+    // C, still a match, was delivered the new key.
+    assert_eq!(contents(&open(&host, &mut c, Target::Address(a.address())).unwrap()), ["for matches"]);
+    let members = |id: AudienceId| a.audiences().into_iter().find(|s| s.id == id).unwrap().members;
+    assert_eq!(members(matches), vec![c.root()]);
+    assert!(members(circle).is_empty());
+}
+
+/// A reader who also holds a grant stays a reader when their match ends. They
+/// leave the audiences the match admitted them to, and keep those their grant
+/// did.
+#[test]
+fn a_granted_reader_keeps_their_other_audiences_when_a_match_ends() {
+    let host = MemoryHost::new();
+    let mut a = veil(&host, "did:plc:a");
+    let mut b = veil(&host, "did:plc:b");
+    let bid = grant(&host, &mut a, &b);
+    make_match(&mut a, &mut b, [1; 32]);
+    let matches = a.create_audience(kind::APP, "matches");
+    let friends = a.create_audience(kind::CIRCLE, "friends");
+    a.admit(&bid, matches, Tie::Match).unwrap();
+    a.admit(&bid, friends, Tie::Grant).unwrap();
+    let for_matches = a.publish(&[KeyRef::Audience(matches)], b"for matches", &[]).unwrap();
+    a.publish(&[KeyRef::Audience(friends)], b"for friends", &[]).unwrap();
+    a.publish(&[KeyRef::Matched(b.root())], b"for this match", &[]).unwrap();
+    a.commit().unwrap();
+    assert_eq!(
+        contents(&open(&host, &mut b, Target::Address(a.address())).unwrap()),
+        ["for friends", "for matches", "for this match"]
+    );
+    let (old_matches, old_friends) = (audience_key(&a, matches), audience_key(&a, friends));
+
+    a.end_match(&b.root()).unwrap();
+    a.commit().unwrap();
+    assert_eq!(contents(&open(&host, &mut b, Target::Address(a.address())).unwrap()), ["for friends"]);
+    assert!(!locked_by(&host, "did:plc:a", &for_matches, &old_matches), "the matches key was replaced");
+    assert_eq!(audience_key(&a, friends), old_friends, "the friends key was not");
+    let members = |id: AudienceId| a.audiences().into_iter().find(|s| s.id == id).unwrap().members;
+    assert!(members(matches).is_empty());
+    assert_eq!(members(friends), vec![bid]);
+}
+
+/// Veil records what admitted each member, so ending a match needs nothing
+/// from the application. Before, `end_match` took the audiences to take back,
+/// and an application that named none left a member who also held a grant in
+/// every audience the match had given them.
+#[test]
+fn ending_a_match_takes_back_what_it_admitted_without_being_told() {
+    let host = MemoryHost::new();
+    let mut a = veil(&host, "did:plc:a");
+    let mut b = veil(&host, "did:plc:b");
+    let c = veil(&host, "did:plc:c");
+    let matches = a.create_audience(kind::APP, "matches");
+    let friends = a.create_audience(kind::CIRCLE, "friends");
+    let earlier = a.create_audience(kind::CIRCLE, "admitted before ties were recorded");
+
+    // A tie the reader does not hold is refused.
+    let cid = grant(&host, &mut a, &c);
+    assert!(a.admit(&cid, matches, Tie::Match).is_err(), "C is not matched");
+    assert!(a.admit(&b.root(), friends, Tie::Grant).is_err(), "B holds no grant yet");
+
+    let bid = grant(&host, &mut a, &b);
+    make_match(&mut a, &mut b, [1; 32]);
+    a.admit(&bid, matches, Tie::Match).unwrap();
+    a.admit(&bid, friends, Tie::Grant).unwrap();
+    a.admit(&bid, earlier, Tie::Grant).unwrap();
+    // Admitted again by the match: the grant outlasts it, so it is kept.
+    a.admit(&bid, friends, Tie::Match).unwrap();
+    for (audience, text) in [(matches, "for matches"), (friends, "for friends"), (earlier, "for the earlier circle")] {
+        a.publish(&[KeyRef::Audience(audience)], text.as_bytes(), &[]).unwrap();
+    }
+    a.commit().unwrap();
+
+    // A keyring written before ties were recorded lists B in `earlier` with
+    // no tie. Such a member is taken to have been admitted by the match.
+    let mut keyring = a.keyring().clone();
+    let entry = keyring.audiences.iter_mut().find(|x| x.id.0 == earlier.0).unwrap();
+    entry.members[0].tie = None;
+    let mut a = Owner::load(host.repo("did:plc:a"), OsRng, keyring, KeyringStore::Elsewhere).unwrap();
+
+    a.end_match(&b.root()).unwrap();
+    a.commit().unwrap();
+    assert_eq!(contents(&open(&host, &mut b, Target::Address(a.address())).unwrap()), ["for friends"]);
+    let members = |id: AudienceId| a.audiences().into_iter().find(|s| s.id == id).unwrap().members;
+    assert!(members(matches).is_empty());
+    assert!(members(earlier).is_empty());
+    assert_eq!(members(friends), vec![bid]);
+}
+
+/// Replacing an audience's keys delivers the new key to its members. Before,
+/// `rekey_audiences` sealed again under the new key and delivered nothing,
+/// so the members opened nothing afterwards.
+#[test]
+fn members_are_delivered_a_replaced_key() {
+    let host = MemoryHost::new();
+    let mut a = veil(&host, "did:plc:a");
+    let mut b = veil(&host, "did:plc:b");
+    let bid = grant(&host, &mut a, &b);
+    let circle = a.create_audience(kind::CIRCLE, "circle");
+    a.admit(&bid, circle, Tie::Grant).unwrap();
+    a.publish(&[KeyRef::Audience(circle)], b"for the circle", &[]).unwrap();
+    a.commit().unwrap();
+    let old = audience_key(&a, circle);
+
+    a.rekey_audiences(&[circle]).unwrap();
+    a.commit().unwrap();
+    assert_ne!(audience_key(&a, circle), old);
+    assert_eq!(contents(&open(&host, &mut b, Target::Address(a.address())).unwrap()), ["for the circle"]);
+}
+
+/// A key replacement that fails part way leaves nothing half done: the
+/// member lists, the keys and the staged writes are what they were. Before,
+/// a failed `remove` left the reader off the list with the key unchanged, and
+/// the next commit published that.
+#[test]
+fn a_failed_key_replacement_changes_nothing() {
+    let host = MemoryHost::new();
+    let mut a = veil(&host, "did:plc:a");
+    let b = veil(&host, "did:plc:b");
+    let mut c = veil(&host, "did:plc:c");
+    let bid = grant(&host, &mut a, &b);
+    make_match(&mut a, &mut c, [3; 32]);
+    let circle = a.create_audience(kind::CIRCLE, "circle");
+    a.admit(&bid, circle, Tie::Grant).unwrap();
+    a.admit(&c.root(), circle, Tie::Match).unwrap();
+    let rkey = a.publish(&[KeyRef::Audience(circle)], b"for the circle", &[]).unwrap();
+    a.commit().unwrap();
+    // The host serves something else at that path, so the record cannot be
+    // read, and so cannot be sealed again under a new key.
+    host.tamper("did:plc:a", &nsid::sealed(), &rkey, |v| v["salt"] = veil_core::record::bytes(&[0; 32]));
+    // A write staged before the failing call is kept.
+    a.publish(&[KeyRef::Audience(circle)], b"staged before", &[]).unwrap();
+    let (keyring, staged) = (a.keyring().clone(), a.staged());
+
+    let unchanged = |a: &TestOwner, what: &str| {
+        assert!(a.keyring() == &keyring, "{what}: the keyring changed");
+        assert_eq!(a.staged(), staged, "{what}: the staged writes changed");
+    };
+    assert!(a.remove(&bid, circle).is_err());
+    unchanged(&a, "remove");
+    assert!(a.revoke(&bid).is_err());
+    unchanged(&a, "revoke");
+    assert!(a.end_match(&c.root()).is_err());
+    unchanged(&a, "end_match");
 }
 
 #[test]
@@ -207,7 +417,7 @@ fn hostile_host() {
     let b = veil(&host, "did:plc:b");
     let circle = a.create_audience(kind::CIRCLE, "c");
     let bid = grant(&host, &mut a, &b);
-    a.admit(&bid, circle).unwrap();
+    a.admit(&bid, circle, Tie::Grant).unwrap();
     let r1 = a.publish(&[KeyRef::Audience(circle)], b"one", &[]).unwrap();
     let r2 = a.publish(&[KeyRef::Audience(circle)], b"two", &[]).unwrap();
     a.commit().unwrap();
@@ -218,7 +428,7 @@ fn hostile_host() {
     // A withheld record is reported.
     let mut c = veil(&host, "did:plc:c");
     let cid = grant(&host, &mut a, &c);
-    a.admit(&cid, circle).unwrap();
+    a.admit(&cid, circle, Tie::Grant).unwrap();
     a.commit().unwrap();
     host.withhold("did:plc:a", &nsid::sealed(), &r1);
     let oc = open(&host, &mut c, Target::Address(a.address())).unwrap();
@@ -339,8 +549,8 @@ fn restore_from_passphrase_and_multi_device() {
     let circle = a.create_audience(kind::CIRCLE, "friends");
     let bid = grant(&host, &mut a, &b);
     let cid = grant(&host, &mut a, &c);
-    a.admit(&bid, circle).unwrap();
-    a.admit(&cid, circle).unwrap();
+    a.admit(&bid, circle, Tie::Grant).unwrap();
+    a.admit(&cid, circle, Tie::Grant).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"post", &[]).unwrap();
     a.commit().unwrap();
     open(&host, &mut b, Target::Address(a.address())).unwrap();
@@ -403,7 +613,7 @@ fn many_readers_split_commits() {
         let dk = DecryptionKey::generate(&mut OsRng);
         let rk = ReaderKey::bare(dk.encryption_key().clone());
         a.add_reader(&rk).unwrap();
-        a.admit(&rk.id, circle).unwrap();
+        a.admit(&rk.id, circle, Tie::Grant).unwrap();
         readers.push((dk, rk.id));
     }
     a.publish(&[KeyRef::Audience(circle)], b"to 400", &[]).unwrap();
@@ -432,7 +642,7 @@ fn fetch_one_delivery_and_stop_if_unchanged() {
     let mut b = veil(&host, "did:plc:b");
     let circle = a.create_audience(kind::CIRCLE, "c");
     let bid = grant(&host, &mut a, &b);
-    a.admit(&bid, circle).unwrap();
+    a.admit(&bid, circle, Tie::Grant).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"x", &[]).unwrap();
     a.commit().unwrap();
     let (kr, me) = b.reader_parts();
@@ -467,7 +677,7 @@ fn links() {
     // Private link, visible to one circle.
     let circle = a.create_audience(kind::CIRCLE, "c");
     let bid = grant(&host, &mut a, &b);
-    a.admit(&bid, circle).unwrap();
+    a.admit(&bid, circle, Tie::Grant).unwrap();
     let other = host.create_repo("did:plc:other");
     a.link_private(&other, circle).unwrap();
     a.commit().unwrap();

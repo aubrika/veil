@@ -1864,8 +1864,10 @@ dependencies = [
 name = "veil-tests"
 version = "0.1.0"
 dependencies = [
+ "ciborium",
  "data-encoding",
  "hex",
+ "serde",
  "serde_json",
  "sha2",
  "veil-client",

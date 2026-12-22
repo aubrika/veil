@@ -42,7 +42,7 @@ fn veil_with_a_reader(host: &MemoryHost) -> (TestOwner, TestOwner, AudienceId) {
     let circle = a.create_audience(kind::CIRCLE, "circle");
     let key = fetch_reader_key(host, &b.address()).unwrap();
     a.add_reader(&key).unwrap();
-    a.admit(&key.id, circle).unwrap();
+    a.admit(&key.id, circle, Tie::Grant).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"under the active suite", &[]).unwrap();
     a.commit().unwrap();
     (a, b, circle)

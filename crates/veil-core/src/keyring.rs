@@ -91,13 +91,92 @@ pub struct Audience {
     pub kind: u8,
     pub label: String,
     pub key: B32,
-    /// Readers admitted, by reader id.
-    pub members: Vec<B48>,
+    /// Readers admitted, with what admitted each.
+    pub members: Vec<Member>,
     /// True if someone else controls this key, such as an app's members key.
     /// The holder seals under it and never replaces it. Left out of the CBOR
     /// when false, so keyrings written before this field existed still read.
     #[serde(default, skip_serializing_if = "is_false")]
     pub imported: bool,
+}
+
+/// What admitted a reader to an audience.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tie {
+    /// The reader's grant. They stay when a match with them ends.
+    Grant,
+    /// A match with the reader's Veil. They leave when the match ends.
+    Match,
+}
+
+impl Tie {
+    fn byte(self) -> u8 {
+        match self {
+            Tie::Grant => 1,
+            Tie::Match => 2,
+        }
+    }
+
+    fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            1 => Some(Tie::Grant),
+            2 => Some(Tie::Match),
+            _ => None,
+        }
+    }
+}
+
+/// A reader admitted to an audience.
+///
+/// Encoded as the reader id alone (a 48-byte string) when `tie` is `None`,
+/// which is how every member was encoded before ties were recorded, so
+/// earlier keyrings still read. Otherwise encoded as a map of `id` and `tie`
+/// (1 for a grant, 2 for a match).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Zeroize)]
+pub struct Member {
+    pub id: B48,
+    /// What admitted them, or `None` for a member admitted before Veil
+    /// recorded it. When a match ends, such a member is treated as admitted
+    /// by the match, so that an earlier keyring errs toward taking a key back.
+    #[zeroize(skip)]
+    pub tie: Option<Tie>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TiedMember {
+    id: B48,
+    tie: u8,
+}
+
+impl Serialize for Member {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self.tie {
+            None => self.id.serialize(s),
+            Some(tie) => TiedMember { id: self.id, tie: tie.byte() }.serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Member {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Member;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a reader id, or a map of a reader id and a tie")
+            }
+            fn visit_bytes<E: serde::de::Error>(self, b: &[u8]) -> std::result::Result<Member, E> {
+                let id: [u8; 48] = b.try_into().map_err(|_| E::invalid_length(b.len(), &"48 bytes"))?;
+                Ok(Member { id: Bytes(id), tie: None })
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> std::result::Result<Member, A::Error> {
+                let t = TiedMember::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                let tie = Tie::from_byte(t.tie).ok_or_else(|| serde::de::Error::custom("unknown tie"))?;
+                Ok(Member { id: t.id, tie: Some(tie) })
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -150,6 +229,21 @@ pub struct LockPart {
 pub struct CatalogEntry {
     pub rkey: String,
     pub lock: Vec<LockPart>,
+    /// The record's nested slots, if it has any, so that each can be sealed
+    /// again after one of its keys is replaced. Left out of the CBOR for a
+    /// record without slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<CatalogSlots>,
+}
+
+/// How the nested slots of one of the holder's sealed records are locked.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
+pub struct CatalogSlots {
+    /// The ciphertext length of every slot.
+    pub size: u32,
+    /// One entry per slot, in order: the lock of a used slot, `None` for an
+    /// unused one.
+    pub locks: Vec<Option<Vec<LockPart>>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]

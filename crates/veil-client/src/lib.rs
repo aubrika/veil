@@ -15,5 +15,9 @@ pub mod reader;
 pub mod xrpc;
 
 pub use error::{ClientError, Result};
-pub use owner::{AudienceId, AudienceSummary, KeyRef, KeyringStore, OwnRecord, Owner, ReaderKey, RestoreReport};
-pub use reader::{Me, OpenOptions, Opened, OpenedRecord, Target, open_veil};
+pub use owner::{
+    AudienceId, AudienceSummary, KeyRef, KeyringStore, OwnRecord, OwnSlot, OwnSlots, Owner, ReaderKey, RestoreReport,
+    Slot, Slots,
+};
+pub use reader::{LockKey, Me, OpenOptions, Opened, OpenedRecord, OpenedSlot, Target, open_veil};
+pub use veil_core::keyring::Tie;

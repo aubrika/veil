@@ -47,7 +47,7 @@ A test-only second suite (SHA3-384, XChaCha20-Poly1305) checks that this holds:
 
 ```sh
 cargo test -p veil-tests --features swap-read --test swap                   # one build reads two suites
-cargo test -p veil-tests --features swap --test swap --test flows --test review   # every flow on the other suite
+cargo test -p veil-tests --features swap --test swap --test flows --test review --test slots   # every flow on the other suite
 ```
 
 A swap does not move a holder's existing keys or records to the new suite. A
@@ -58,7 +58,7 @@ changes that are not made yet.
 ## A sketch of the API
 
 ```rust
-use veil_client::{Owner, KeyRef, KeyringStore, open_veil, Target, OpenOptions};
+use veil_client::{Owner, KeyRef, KeyringStore, Tie, open_veil, Target, OpenOptions};
 use veil_client::reader::fetch_reader_key;
 
 // Owner: create a Veil, a circle, grant a reader, publish under the circle.
@@ -66,12 +66,27 @@ let mut alice = Owner::create(repo, OsRng, KeyringStore::from_passphrase(pass, k
 let friends = alice.create_audience(kind::CIRCLE, "friends");
 let bob = fetch_reader_key(&host, &bob_address)?;
 alice.add_reader(&bob)?;
-alice.admit(&bob.id, friends)?;
+alice.admit(&bob.id, friends, Tie::Grant)?;
 alice.publish(&[KeyRef::Audience(friends)], b"hello", &[])?;
 alice.commit()?;
 
 // Reader: open Alice's Veil by address.
 let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address), &OpenOptions::default())?;
+```
+
+One record can hold parts under different locks. The record's own lock is
+outermost, and each nested slot has a lock of its own inside it:
+
+```rust
+use veil_client::{Slot, Slots};
+
+// A profile for members, with a section only the friends circle can open.
+// The record always has four slots, used or not, so its shape says nothing.
+let slots = [Some(Slot { lock: &[KeyRef::Audience(friends)], content: b"for friends" }), None, None, None];
+alice.publish_slotted(&[KeyRef::Audience(members)], b"for members", &Slots { size: 1024, slots: &slots }, &[])?;
+
+// A reader gets the content, and whichever slots their keys open.
+for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
 ```
 
 ## What the tests cover
@@ -81,7 +96,10 @@ let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address)
   succession chains, the head and the index, the keyring, and JSON round trips.
 - **Flows.** Circles, two-key locks, records for one reader, removal and
   revocation (with blobs re-sealed and old blobs deleted), bare-key readers,
-  matched keys, requiring a match, ending a match, mirrors, unverified DIDs,
+  matched keys, requiring a match, ending a match (which replaces the
+  audience keys the match admitted the member to, as recorded at
+  admission), matching again with a new key, a key replacement that fails
+  changing nothing, mirrors, unverified DIDs,
   succession, encryption key rotation, restore with member confirmation,
   multi-device keyrings, concurrent writers, 400 readers split across commits,
   and public and private links.
@@ -89,6 +107,15 @@ let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address)
   reader and, as the specification says, not by a first-time one), a locator that
   leads to another Veil, a forged head, and a second successor signed with a
   stolen key.
+- **Slots.** One sealed record with parts under different locks: each reader
+  opens the parts their keys allow; from outside it looks like any other
+  record; a reader removed from a circle cannot open the circle's slot
+  afterwards; revoking a reader empties each slot whose lock includes that
+  reader's own pair key or matched key, which no one else could open, and
+  keeps the rest of the record;
+  slots come through a restore; every rewrite replaces every slot; every key
+  replacement rewrites every record with slots, so which records hold a used
+  slot does not show; and a slot is bound to its layout, record and position.
 - **Swap.** No algorithm crate is used outside `suite/`; every record written
   carries the active suite; a suite a build lacks is refused; a pinned Veil is
   refused under another suite; with a second
