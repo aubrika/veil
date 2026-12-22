@@ -3,9 +3,11 @@ resolver = "3"
 members = ["crates/veil-core", "crates/veil-client", "tests/veil-tests", "tests/conformance"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "MPL-2.0"
+repository = "https://github.com/aubrika/veil"
+# Not on crates.io. The name `veil-core` there belongs to another project.
 publish = false
 
 [workspace.dependencies]

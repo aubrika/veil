@@ -1,8 +1,67 @@
 # Veil
 
 Veil is a record format and client library that turns an atproto repository
-into storage only chosen readers can open. This is the **reference build of the
-21 December 2026 specification**, in Rust.
+into storage only chosen readers can open. The host is an ordinary, unmodified
+PDS, which stores and serves records it cannot read. This is the reference
+implementation, in Rust: version 1.0.
+
+> **Status.** Veil 1.0 has not been independently reviewed. It is a foundation
+> to build and test on, not yet something to trust with secrets that matter.
+> [`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md) says what it protects,
+> what it does not, and what is not built.
+
+## Try it
+
+```sh
+cargo run -p veil-tests --example tour
+```
+
+Three people, one circle, and what each of them and the host can see: Alice
+grants Bob and publishes, the host holds only ciphertext, Carol can count
+Alice's records and open none, Bob opens them, Alice removes Bob, and Alice
+restores her Veil from a recovery key. It runs in memory and checks every
+step. The source is
+[`tests/veil-tests/examples/tour.rs`](tests/veil-tests/examples/tour.rs), and
+reads as a first example of the API.
+
+The same tour runs against a real PDS, where it creates three throwaway
+accounts. [`tests/pds`](tests/pds/README.md) starts a local one:
+
+```sh
+VEIL_PDS_URL=http://localhost:PORT cargo run -p veil-tests --example tour
+```
+
+## Documents
+
+| Document | What it is |
+|---|---|
+| [`docs/DESIGN.md`](docs/DESIGN.md) | How Veil works: identities, the head, grants, audiences, locks, slots, the keyring |
+| [`docs/FORMATS.md`](docs/FORMATS.md) | Every encoding, byte for byte: what a second implementation needs |
+| [`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md) | What Veil protects, what it does not, and what is not built |
+| [`SECURITY.md`](SECURITY.md) | How to report a problem |
+| [`CHANGELOG.md`](CHANGELOG.md) | What changed in each release |
+
+API documentation: `cargo doc --workspace --no-deps --open`.
+
+## Using it
+
+Veil is not on crates.io. Depend on a release tag:
+
+```toml
+[dependencies]
+veil-client = { git = "https://github.com/aubrika/veil", tag = "v1.0.0" }
+veil-core = { git = "https://github.com/aubrika/veil", tag = "v1.0.0" }
+```
+
+It builds with stable Rust (1.97 when 1.0 was released) and has no `unsafe`
+code of its own. The client is blocking. A caller gives it the address of a
+PDS: it does not resolve handles or DIDs.
+
+**What 1.0 settles.** The formats of suite 1, as `docs/FORMATS.md` describes
+them and `tests/vectors/suite1.json` pins them. Every later 1.x release reads
+what 1.0 writes. A change that 1.0 could not read comes as a new suite byte or
+a new format version, never as a different reading of the same bytes. The
+Rust API follows semantic versioning.
 
 ## Layout
 
@@ -14,13 +73,13 @@ What a client needs:
 | `crates/veil-core/src/suite` | The only directory that names an algorithm. `fusebox.rs` defines suite 1 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384) and picks the suite a build writes |
 | `crates/veil-client` | Owner and reader flows over any host, and an XRPC host for any PDS |
 | `lexicons` | The seven record lexicons, written for the placeholder namespace `dev.example` (see [`lexicons/README.md`](lexicons/README.md)) |
-| `docs/FORMATS.md` | Byte-level encodings |
+| `docs/` | The design, the byte-level encodings and the security model |
 
 Testing and verification, under `tests/`:
 
 | Path | What it is |
 |---|---|
-| `tests/veil-tests` | Test helpers (a deterministic `TestRng`, an in-memory host that can be made hostile) and the core, flow and real-PDS tests |
+| `tests/veil-tests` | Test helpers (a deterministic `TestRng`, an in-memory host that can be made hostile), the tests, and the tour |
 | `tests/conformance` | Generates and checks the test vectors |
 | `tests/vectors/suite1.json` | Suite 1 test vectors |
 | `tests/conformance-ts` | A second, independent check of the vectors in strict TypeScript (noble, panva/hpke) |
@@ -32,6 +91,8 @@ Testing and verification, under `tests/`:
 cargo test                                                # core, flow and vector tests
 cargo run -p veil-conformance -- check tests/vectors/suite1.json
 (cd tests/conformance-ts && npm install && npm run check) # independent check (Node 22.18+)
+cargo run -p veil-tests --example tour                    # the tour above
+VEIL_HOSTILE_ROUNDS=20000 cargo test -p veil-tests --test hostile   # a longer run of the hostile-host test
 ```
 
 To test against a real PDS, see [`tests/pds/README.md`](tests/pds/README.md).
@@ -158,7 +219,8 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
   blob, index, head and key record contents no honest owner writes. Each is
   read every way a reader reads, and loaded, restored and written to as its
   holder would. All from a seeded generator, so a failure repeats.
-- **Review.** One group of tests for each finding of the December 2026 review:
+- **Review.** One group of tests for each finding of an internal review in
+  December 2026:
   a key record that claims a root it has no signed succession from, a keyring
   older than the head, a keyring record or key record the head does not cover,
   Argon2id parameters changed by the host, imported audience keys, a write from
@@ -168,5 +230,6 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
 
 ## Licence
 
-Code, lexicons and test vectors are under MPL-2.0 (`LICENSE`). This README and
-the documents in `docs/` are under CC BY-SA 4.0 (`docs/LICENSE.md`).
+Code, lexicons and test vectors are under MPL-2.0 (`LICENSE`). The documents,
+which are the Markdown files in this repository, are under CC BY-SA 4.0
+(`docs/LICENSE.md`).
