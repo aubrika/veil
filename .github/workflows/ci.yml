@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # The real-PDS tests are #[ignore]d; they need a running PDS (see tests/pds).
+      # The real-PDS tests are #[ignore]d here; the real-pds job runs them.
       - run: cargo test --workspace --locked
 
   conformance-ts:
@@ -59,3 +59,37 @@ jobs:
       - run: npm ci
       # Typechecks under strict mode, then checks every test vector.
       - run: npm run check
+
+  real-pds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tests/pds/package-lock.json
+      - run: npm ci
+        working-directory: tests/pds
+      # Start a PLC directory and the reference PDS in the background. They
+      # print their URLs as one JSON line once they are listening.
+      - name: Start the reference PDS
+        working-directory: tests/pds
+        run: |
+          node start.ts > pds.log 2>&1 &
+          for _ in $(seq 60); do
+            if grep -q '"pds"' pds.log; then break; fi
+            sleep 1
+          done
+          url=$(grep '"pds"' pds.log | jq -r .pds)
+          if [ -z "$url" ]; then
+            echo "The PDS did not start within 60 seconds."
+            exit 1
+          fi
+          echo "VEIL_PDS_URL=$url" >> "$GITHUB_ENV"
+      - run: cargo test -p veil-tests --test pds --locked -- --ignored --test-threads 1
+      - name: Show the PDS log
+        if: failure()
+        run: cat tests/pds/pds.log
