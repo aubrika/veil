@@ -5,8 +5,6 @@
 //!
 //! **Unreviewed.** This is a reference implementation built for the security
 //! review the specification requires. Do not use it to protect real data.
-//! Every construction the specification left open is listed, with the choice
-//! made here, in `docs/DESIGN-NOTES.md`.
 //!
 //! This crate does no I/O. It turns keys and plaintext into records and back.
 //! `veil-client` moves records to and from a host.

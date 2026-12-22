@@ -7,7 +7,7 @@ into storage only chosen readers can open. This is the **reference build of the
 > **Unreviewed.** The specification requires a security review of keys, grants,
 > sealing and the head before they are built for use. This build exists so that
 > review has code and test vectors to work from. Do not use it to protect real
-> data. See [`docs/DESIGN-NOTES.md`](docs/DESIGN-NOTES.md).
+> data.
 
 ## Layout
 
@@ -29,7 +29,6 @@ Testing and verification, under `tests/`:
 | `tests/vectors/suite1.json` | Suite 1 test vectors |
 | `tests/conformance-ts` | A second, independent check of the vectors in strict TypeScript (noble, panva/hpke) |
 | `tests/pds` | A local reference PDS for the real-PDS tests |
-| `docs/DESIGN-NOTES.md` | Choices made, departures from the specification, open questions |
 
 ## Build and test
 
