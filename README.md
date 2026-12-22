@@ -17,7 +17,7 @@ What a client needs:
 |---|---|
 | `crates/veil-core` | Record formats and cryptography for suite 1 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384). No I/O |
 | `crates/veil-client` | Owner and reader flows over any host, and an XRPC host for any PDS |
-| `lexicons/dev/example` | The seven record lexicons, under the placeholder namespace `dev.example` |
+| `lexicons` | The seven record lexicons, under the placeholder namespace `dev.example` |
 | `docs/FORMATS.md` | Byte-level encodings |
 
 Testing and verification, under `tests/`:
