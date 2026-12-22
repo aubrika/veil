@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+Prepared for crates.io: package metadata, and a README and licence file in
+each library crate. `veil-pds-client` requires exactly the same version of
+`veil-pds-core`. No code, format or test vector changes.
+
 ## 1.0.0
 
 The first tagged release. It makes no promise of compatibility: a later

@@ -71,12 +71,10 @@ API documentation: `cargo doc --workspace --no-deps --open`.
 
 ## Using it
 
-Veil is not on crates.io. Depend on a release tag:
-
 ```toml
 [dependencies]
-veil-pds-client = { git = "https://github.com/aubrika/veil", tag = "v1.0.0" }
-veil-pds-core = { git = "https://github.com/aubrika/veil", tag = "v1.0.0" }
+veil-pds-client = "=1.0.1"
+veil-pds-core = "=1.0.1"
 ```
 
 It builds with stable Rust (1.97 when 1.0 was released) and has no `unsafe`
@@ -86,8 +84,9 @@ PDS host: it does not resolve handles or DIDs.
 **No compatibility promise.** 1.0 is the first tagged release, not a
 commitment to stability. Neither the record formats nor the Rust API are
 promised to stay compatible from one release to the next, and a later release
-may be unable to read what this one writes. Pin a tag, and read
-`CHANGELOG.md` before moving to another.
+may be unable to read what this one writes. Ask for an exact
+version, as above, because Cargo otherwise moves to later 1.x releases by
+itself, and read `CHANGELOG.md` before moving to another.
 
 ## Layout
 
