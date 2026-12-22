@@ -780,14 +780,18 @@ impl<R: Repo, G: Rng> Owner<R, G> {
 
         // The counters go up before the keyring is sealed, so the stored
         // keyring records them. If the write fails, they are put back.
+        //
+        // A counter at its limit cannot go up. Only a holder of this Veil's
+        // keys can have put it there, and the Veil then takes no more writes.
         let saved_keyring_counter = self.keyring.counter;
         let saved_head_counter = self.own().head_counter;
-        let counter = saved_head_counter + 1;
+        let counter = next(saved_head_counter, "head counter")?;
+        let keyring_counter = next(saved_keyring_counter, "keyring counter")?;
         self.own_mut().head_counter = counter;
         // A closure, so that `?` anywhere in it reaches the restore below.
         let result = (|| {
             if with_keyring {
-                self.keyring.counter += 1;
+                self.keyring.counter = keyring_counter;
                 let KeyringStore::InVeil { key, kdf } = &self.store else {
                     unreachable!("commit asks for the keyring only when it is kept in the Veil")
                 };
@@ -1140,7 +1144,10 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                     o.stage(Record::Grant(g), &page);
                 }
                 if let Some(s) = o.reader_state_mut(&r) {
-                    s.epoch += 1;
+                    s.epoch = s
+                        .epoch
+                        .checked_add(1)
+                        .ok_or_else(|| ClientError::Invalid("this reader's pair key epoch is at its limit".into()))?;
                     s.grant_page = None;
                     s.grant_slot = None;
                 }
@@ -1570,8 +1577,8 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// Replaces the encryption key. The identity does not change. The old
     /// decryption key is kept so grants already addressed to it still open.
     pub fn rotate_encryption_key(&mut self) -> Result<()> {
+        let seq = next(self.key_record.seq, "key record sequence number")?;
         let dk = DecryptionKey::generate(&mut self.rng);
-        let seq = self.key_record.seq + 1;
         let rec =
             KeyRecord::create(&self.sk, dk.encryption_key(), seq, self.key_record.predecessors.clone(), &mut self.rng);
         let own = self.keyring.own.as_mut().unwrap();
@@ -1697,6 +1704,11 @@ pub(crate) fn require_listed(ns: &Namespace, suite: SuiteId, index: &Index, reco
 
 /// Returns a write that creates the record, or that replaces it if it
 /// `exists`.
+/// The value after `counter`, or an error if it is at its limit.
+fn next(counter: u64, what: &str) -> Result<u64> {
+    counter.checked_add(1).ok_or_else(|| ClientError::Invalid(format!("the {what} is at its limit")))
+}
+
 fn create_or_update(exists: bool, collection: &str, rkey: &str, value: Value) -> Write {
     let collection = collection.to_string();
     let rkey = rkey.to_string();

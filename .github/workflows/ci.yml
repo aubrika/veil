@@ -43,6 +43,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The real-PDS tests are #[ignore]d here; the real-pds job runs them.
       - run: cargo test --workspace --locked
+      # The tour in the README, on the in-memory host. It checks each step.
+      - run: cargo run -p veil-tests --example tour --locked
 
   # Checks that the algorithms can be swapped in `suite/fusebox.rs` alone, with
   # veil-core's test-only second suite.
@@ -57,7 +59,7 @@ jobs:
       # One build that reads two suites.
       - run: cargo test -p veil-tests --locked --features swap-read --test swap
       # The second suite as the one the client writes: every flow, unchanged.
-      - run: cargo test -p veil-tests --locked --features swap --test swap --test flows --test review --test slots --test namespace
+      - run: cargo test -p veil-tests --locked --features swap --test swap --test flows --test review --test slots --test namespace --test hostile
       - run: cargo clippy -p veil-core -p veil-tests --all-targets --locked --features veil-tests/swap -- -D warnings
 
   conformance-ts:
@@ -106,6 +108,8 @@ jobs:
           fi
           echo "VEIL_PDS_URL=$url" >> "$GITHUB_ENV"
       - run: cargo test -p veil-tests --test pds --locked -- --ignored --test-threads 1
+      # The tour in the README, on the real PDS.
+      - run: cargo run -p veil-tests --example tour --locked
       - name: Show the PDS log
         if: failure()
         run: cat tests/pds/pds.log

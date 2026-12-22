@@ -47,7 +47,7 @@ A test-only second suite (SHA3-384, XChaCha20-Poly1305) checks that this holds:
 
 ```sh
 cargo test -p veil-tests --features swap-read --test swap                   # one build reads two suites
-cargo test -p veil-tests --features swap --test swap --test flows --test review --test slots --test namespace   # every flow on the other suite
+cargo test -p veil-tests --features swap --test swap --test flows --test review --test slots --test namespace --test hostile   # every flow on the other suite
 ```
 
 A swap does not move a holder's existing keys or records to the new suite.
@@ -151,6 +151,13 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
   loading, restoring and links work there; nothing is found in the wrong
   namespace; a host's copy of a Veil under another namespace's collection
   names is refused; and nothing sealed for one namespace opens in another.
+- **Hostile input.** Nothing a host or another Veil's owner can serve makes
+  the library panic: text and bytes given to every parser; a repository with
+  any field of any record or any blob changed; and Veils written by a hostile
+  owner, signed and sealed correctly, with delivery, grant, record, slot,
+  blob, index, head and key record contents no honest owner writes. Each is
+  read every way a reader reads, and loaded, restored and written to as its
+  holder would. All from a seeded generator, so a failure repeats.
 - **Review.** One group of tests for each finding of the December 2026 review:
   a key record that claims a root it has no signed succession from, a keyring
   older than the head, a keyring record or key record the head does not cover,

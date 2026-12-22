@@ -90,6 +90,11 @@ impl MemoryHost {
         self.state.lock().unwrap().repos.insert(to.to_string(), s);
     }
 
+    /// Replaces a repository's contents, for reads and writes alike.
+    pub fn replace(&self, did: &str, state: RepoState) {
+        self.state.lock().unwrap().repos.insert(did.to_string(), state);
+    }
+
     /// Hostile host: serve `snapshot` for reads of `did` until cleared.
     pub fn serve_stale(&self, did: &str, snapshot: Option<RepoState>) {
         let mut st = self.state.lock().unwrap();
