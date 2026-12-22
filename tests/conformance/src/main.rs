@@ -9,7 +9,7 @@
 
 use serde_json::{json, Value};
 use veil_core::address::Address;
-use veil_core::delivery::{kind, Delivery};
+use veil_core::delivery::{kind, Delivery, KeyEntry};
 use veil_core::grant::{open_entry, seal_entry, GrantPage};
 use veil_core::head::{Head, Index};
 use veil_core::keyrecord::KeyRecord;
@@ -286,7 +286,7 @@ fn generate() -> Value {
     let index_entries: Vec<Value> = index
         .entries
         .iter()
-        .map(|((collection, rkey), hash)| json!({ "collection": collection, "rkey": rkey, "hash": h(hash) }))
+        .map(|(path, hash)| json!({ "collection": path.collection, "rkey": path.rkey, "hash": h(hash) }))
         .collect();
     let index_vectors = vec![json!({
         "entries": index_entries,
@@ -294,9 +294,11 @@ fn generate() -> Value {
         "hash": h(&index.hash()),
     })];
 
-    let delivered = Delivery { keys: vec![(kind::CIRCLE, keys[0]), (kind::APP, keys[1])] };
+    let delivered = Delivery {
+        keys: vec![KeyEntry { kind: kind::CIRCLE, key: keys[0] }, KeyEntry { kind: kind::APP, key: keys[1] }],
+    };
     let (delivery_record_rkey, delivery_record) = delivered.seal(SUITE_1, &pair_key, &owner, &mut rng).unwrap();
-    let delivered_keys: Vec<Value> = delivered.keys.iter().map(|(k, key)| json!({ "kind": k, "key": h(key) })).collect();
+    let delivered_keys: Vec<Value> = delivered.keys.iter().map(|e| json!({ "kind": e.kind, "key": h(&e.key) })).collect();
     let delivery_open = vec![json!({
         "record": Record::Delivery(delivery_record).to_json(),
         "rkey": delivery_record_rkey,
@@ -482,8 +484,8 @@ fn check(v: &Value) -> Checker {
                 key.identity.0.to_vec() == unh(&expected["identity"])
                     && key.root.0.to_vec() == unh(&expected["root"])
                     && key.successions.len() == successions.len()
-                    && key.successions.iter().zip(successions).all(|((from, to), s)| {
-                        from.0.to_vec() == unh(&s[0]) && to.0.to_vec() == unh(&s[1])
+                    && key.successions.iter().zip(successions).all(|(succession, s)| {
+                        succession.from.0.to_vec() == unh(&s[0]) && succession.to.0.to_vec() == unh(&s[1])
                     })
             }
             _ => false,
@@ -519,8 +521,8 @@ fn check(v: &Value) -> Checker {
         };
         let ok = opened.is_some_and(|d| {
             d.keys.len() == expected.len()
-                && d.keys.iter().zip(expected).all(|((kind, key), e)| {
-                    *kind as u64 == e["kind"].as_u64().unwrap() && key.to_vec() == unh(&e["key"])
+                && d.keys.iter().zip(expected).all(|(entry, e)| {
+                    entry.kind as u64 == e["kind"].as_u64().unwrap() && entry.key.to_vec() == unh(&e["key"])
                 })
         });
         c.check(format!("delivery_open[{i}]"), ok);

@@ -72,9 +72,9 @@ fn end_to_end_on_a_real_pds() {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     assert!(gone, "the PDS still serves a blob no record references");
-    let (content, blobs) = a.read(&rkey).unwrap();
-    assert_eq!(&content[..], b"hello from a real PDS");
-    assert_eq!(&blobs[0][..], &photo[..]);
+    let record = a.read(&rkey).unwrap();
+    assert_eq!(&record.content[..], b"hello from a real PDS");
+    assert_eq!(&record.blobs[0][..], &photo[..]);
 }
 
 #[test]

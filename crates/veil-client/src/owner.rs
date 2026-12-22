@@ -10,9 +10,9 @@ use crate::host::{Repo, Write, MAX_JSON_BODY};
 use crate::{ClientError, Result};
 use std::collections::BTreeMap;
 use veil_core::address::{random_rkey, reader_id_of_bare_key, rkey_from_bytes};
-use veil_core::delivery::Delivery;
+use veil_core::delivery::{Delivery, KeyEntry};
 use veil_core::grant::{seal_entry, GrantPage};
-use veil_core::head::{Head, Index};
+use veil_core::head::{Head, Index, RecordPath};
 use veil_core::kdf::sha384;
 use veil_core::keyrecord::KeyRecord;
 use veil_core::keyring::{
@@ -127,21 +127,11 @@ pub struct AudienceSummary {
 }
 
 type Key = [u8; 32];
-/// The content of a sealed record and the contents of its blobs, in order.
-type Opened = (Zeroizing<Vec<u8>>, Vec<Zeroizing<Vec<u8>>>);
-
-/// Where a record lives in this Veil's repository. Ordered by collection,
-/// then record key, which is the order staged writes are sent in.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct RecordPath {
-    collection: String,
-    rkey: String,
-}
-
-impl RecordPath {
-    fn new(collection: &str, rkey: &str) -> Self {
-        RecordPath { collection: collection.to_string(), rkey: rkey.to_string() }
-    }
+/// One of this holder's own sealed records, opened.
+pub struct OwnRecord {
+    pub content: Zeroizing<Vec<u8>>,
+    /// The record's blobs, opened, in the order the record lists them.
+    pub blobs: Vec<Zeroizing<Vec<u8>>>,
 }
 
 /// A change staged for the next commit.
@@ -734,12 +724,12 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     }
 
     fn write_delivery(&mut self, reader: &ReaderId) -> Result<()> {
-        let keys: Vec<(u8, Key)> = self
+        let keys: Vec<KeyEntry> = self
             .keyring
             .audiences
             .iter()
             .filter(|a| a.members.iter().any(|m| m.0 == reader.0))
-            .map(|a| (a.kind, a.key.0))
+            .map(|a| KeyEntry { kind: a.kind, key: a.key.0 })
             .collect();
         let d = Delivery { keys };
         for pk in self.delivery_pair_keys(reader) {
@@ -959,9 +949,9 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         let sealed = seal_content(&l, &pos, content, &mut self.rng)?;
         let mut refs_out = Vec::new();
         for (i, b) in blobs.iter().enumerate() {
-            let (bytes, salt, commitment) = seal_blob(&l, &pos, i as u32, b, &mut self.rng)?;
-            let blob = self.repo.upload_blob(&bytes)?;
-            refs_out.push(SealedBlobRef { blob, salt, commitment });
+            let sealed_blob = seal_blob(&l, &pos, i as u32, b, &mut self.rng)?;
+            let blob = self.repo.upload_blob(&sealed_blob.ciphertext)?;
+            refs_out.push(SealedBlobRef { blob, salt: sealed_blob.salt, commitment: sealed_blob.commitment });
         }
         self.stage(Record::Sealed(SealedRecord { suite: SUITE_1, sealed, blobs: refs_out }), rkey);
         let parts: Vec<LockPart> = refs.iter().map(|r| r.to_part()).collect();
@@ -971,7 +961,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     }
 
     /// Reads one of this holder's own sealed records: content and blobs.
-    pub fn read(&self, rkey: &str) -> Result<Opened> {
+    pub fn read(&self, rkey: &str) -> Result<OwnRecord> {
         let entry = self.keyring.catalog.iter().find(|c| c.rkey == rkey).ok_or_else(|| ClientError::NotFound(rkey.into()))?;
         let refs = entry.lock.iter().map(KeyRef::from_part).collect::<Result<Vec<_>>>()?;
         let l = self.lock_for(&refs)?;
@@ -985,14 +975,18 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             let bytes = self.repo.get_blob(&self.repo.did(), &b.blob.cid)?;
             blobs.push(open_blob(&l, &pos, i as u32, b, &bytes)?);
         }
-        Ok((content, blobs))
+        Ok(OwnRecord { content, blobs })
     }
 
     /// Returns the keys a sealed record of this holder's is locked with, or
-    /// `None` if the keyring has no such record or its lock cannot be read.
-    pub fn catalog_lock(&self, rkey: &str) -> Option<Vec<KeyRef>> {
-        let e = self.keyring.catalog.iter().find(|c| c.rkey == rkey)?;
-        e.lock.iter().map(KeyRef::from_part).collect::<Result<Vec<_>>>().ok()
+    /// `None` if the keyring has no such record. A catalog entry whose lock
+    /// cannot be read is an error, because it means the keyring is corrupt.
+    pub fn catalog_lock(&self, rkey: &str) -> Result<Option<Vec<KeyRef>>> {
+        let Some(entry) = self.keyring.catalog.iter().find(|c| c.rkey == rkey) else {
+            return Ok(None);
+        };
+        let lock = entry.lock.iter().map(KeyRef::from_part).collect::<Result<Vec<_>>>()?;
+        Ok(Some(lock))
     }
 
     /// Changes keys and seals again every record they lock:
@@ -1011,7 +1005,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         struct Affected {
             rkey: String,
             lock: Vec<KeyRef>,
-            opened: Opened,
+            opened: OwnRecord,
         }
 
         let mut affected = Vec::new();
@@ -1027,7 +1021,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
 
         mutate(self)?;
 
-        for Affected { rkey, lock, opened: (content, blobs) } in read {
+        for Affected { rkey, lock, opened: OwnRecord { content, blobs } } in read {
             // A key in the lock no longer exists after an ended match or a
             // revoked reader. The record cannot be sealed as it was, so it is
             // deleted.

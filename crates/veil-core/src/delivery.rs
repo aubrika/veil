@@ -34,9 +34,15 @@ pub mod kind {
 /// The audience keys one owner delivers to one reader.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Delivery {
-    /// (kind, key) pairs. The kind is one of the [`kind`] constants other than
-    /// `UNUSED`.
-    pub keys: Vec<(u8, [u8; 32])>,
+    pub keys: Vec<KeyEntry>,
+}
+
+/// One key in a delivery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyEntry {
+    /// What the key is for: one of the [`kind`] constants other than `UNUSED`.
+    pub kind: u8,
+    pub key: [u8; 32],
 }
 
 /// A `<ns>.delivery` record: a [`Delivery`], sealed.
@@ -62,12 +68,12 @@ impl Delivery {
         for s in 0..DELIVERY_SLOTS {
             let off = slot_offset(s);
             match self.keys.get(s) {
-                Some((key_kind, key)) => {
-                    if *key_kind == kind::UNUSED {
+                Some(entry) => {
+                    if entry.kind == kind::UNUSED {
                         return Err(Error::Invalid("kind 0 is reserved for unused slots".into()));
                     }
-                    pt[off] = *key_kind;
-                    pt[off + 1..off + SLOT_LEN].copy_from_slice(key);
+                    pt[off] = entry.kind;
+                    pt[off + 1..off + SLOT_LEN].copy_from_slice(&entry.key);
                 }
                 // An unused slot keeps kind 0 and gets random key bytes.
                 None => rng.fill(&mut pt[off + 1..off + SLOT_LEN]),
@@ -97,7 +103,7 @@ impl Delivery {
             if key_kind != kind::UNUSED {
                 // unwrap(): the range is SLOT_LEN - 1 = 32 bytes.
                 let key = pt[off + 1..off + SLOT_LEN].try_into().unwrap();
-                keys.push((key_kind, key));
+                keys.push(KeyEntry { kind: key_kind, key });
             }
         }
         Ok(Delivery { keys })

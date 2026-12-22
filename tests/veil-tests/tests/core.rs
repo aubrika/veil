@@ -1,7 +1,7 @@
-use veil_core::delivery::{kind, Delivery};
+use veil_core::delivery::{kind, Delivery, KeyEntry};
 use veil_core::grant::{open_entry, seal_entry, GrantPage};
 use veil_core::head::{Head, Index};
-use veil_core::keyrecord::KeyRecord;
+use veil_core::keyrecord::{KeyRecord, Succession};
 use veil_core::keyring::{KdfParams, Keyring, KeyringRecord, OwnKeys};
 use veil_core::keys::{DecryptionKey, SigningKey};
 use veil_core::lock::{candidate_locks, lock};
@@ -113,7 +113,9 @@ fn deliveries() {
     let mut r = rng("delivery");
     let owner = SigningKey::generate(&mut r).identity();
     let pk: [u8; 32] = r.array();
-    let d = Delivery { keys: vec![(kind::CIRCLE, r.array()), (kind::APP, r.array())] };
+    let d = Delivery {
+        keys: vec![KeyEntry { kind: kind::CIRCLE, key: r.array() }, KeyEntry { kind: kind::APP, key: r.array() }],
+    };
     let (rkey, rec) = d.seal(SUITE_1, &pk, &owner, &mut r).unwrap();
     assert_eq!(rkey, Delivery::rkey(SUITE_1, &pk, &owner));
     assert_eq!(rec.sealed.to_bytes().len(), 2048);
@@ -138,9 +140,14 @@ fn sealed_records_blobs_and_slots() {
         assert_eq!(open_content(&l, &pos, &b).unwrap().len(), n);
     }
     assert!(seal_content(&l, &pos, &vec![0u8; 65517], &mut r).is_err());
-    let (bytes, salt, commitment) = seal_blob(&l, &pos, 0, b"photo", &mut r).unwrap();
+    let sealed_blob = seal_blob(&l, &pos, 0, b"photo", &mut r).unwrap();
+    let bytes = sealed_blob.ciphertext;
     assert_eq!(bytes.len(), 1 << 16);
-    let br = SealedBlobRef { blob: BlobRef { cid: "bafk".into(), size: bytes.len() as u64 }, salt, commitment };
+    let br = SealedBlobRef {
+        blob: BlobRef { cid: "bafk".into(), size: bytes.len() as u64 },
+        salt: sealed_blob.salt,
+        commitment: sealed_blob.commitment,
+    };
     assert_eq!(&open_blob(&l, &pos, 0, &br, &bytes).unwrap()[..], b"photo");
     assert!(open_blob(&l, &pos, 1, &br, &bytes).is_err(), "blob bound to its index");
     let l2: [u8; 32] = r.array();
@@ -148,7 +155,8 @@ fn sealed_records_blobs_and_slots() {
     assert!(slots.iter().all(|s| s.len() == 64 + 256));
     let opened = open_slots(&pos, &slots, &[l2]);
     assert_eq!(opened.len(), 1);
-    assert_eq!((opened[0].0, &opened[0].2[..]), (2, &b"three"[..]));
+    assert_eq!(opened[0].slot, 2);
+    assert_eq!(&opened[0].content[..], b"three");
 }
 
 #[test]
@@ -171,7 +179,13 @@ fn key_records_and_succession() {
     let rec_c = KeyRecord::succeed(&rec_b, &sk_b, &sk_c, dk.encryption_key(), &mut r).unwrap();
     let v = rec_c.verify_against(&sk.identity()).unwrap();
     assert_eq!(v.identity, sk_c.identity());
-    assert_eq!(v.successions, vec![(sk.identity(), sk_b.identity()), (sk_b.identity(), sk_c.identity())]);
+    assert_eq!(
+        v.successions,
+        vec![
+            Succession { from: sk.identity(), to: sk_b.identity() },
+            Succession { from: sk_b.identity(), to: sk_c.identity() },
+        ]
+    );
     assert_eq!(rec_c.verify_against(&sk_b.identity()).unwrap().successions.len(), 1);
     // a forged chain link fails
     let mut forged = rec_c.clone();
