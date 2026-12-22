@@ -308,6 +308,59 @@ fn the_slots_keep_one_shape_whatever_they_hold() {
     assert!(p.owner.read(&p.rkey).unwrap().slots.is_none());
 }
 
+/// The case a dating profile has: a section for matches inside a profile for
+/// members. When a match ends, the member still reads the profile, and the
+/// matches section is sealed again under a key they were never given.
+#[test]
+fn ending_a_match_closes_the_matches_slot_to_them() {
+    let host = MemoryHost::new();
+    let mut owner = veil(&host, "did:plc:owner");
+    let mut ex = veil(&host, "did:plc:ex");
+    let mut current = veil(&host, "did:plc:current");
+    let members = owner.create_audience(kind::APP, "members");
+    let matches = owner.create_audience(kind::APP, "matches");
+    for (other, shared) in [(&mut ex, [1u8; 32]), (&mut current, [2u8; 32])] {
+        let key = fetch_reader_key(&host, &other.address()).unwrap();
+        owner.add_reader(&key).unwrap();
+        owner.import_match(&other.identity(), &other.root(), &shared);
+        other.import_match(&owner.identity(), &owner.root(), &shared);
+        owner.admit(&key.id, members).unwrap();
+        owner.admit(&key.id, matches).unwrap();
+    }
+    let lock_for_matches = [KeyRef::Audience(matches)];
+    let slots = [Some(Slot { lock: &lock_for_matches, content: b"matches section" }), None];
+    let rkey = owner
+        .publish_slotted(
+            &[KeyRef::Audience(members)],
+            b"members section",
+            &Slots { size: SLOT_SIZE, slots: &slots },
+            &[],
+        )
+        .unwrap();
+    owner.commit().unwrap();
+    assert_eq!(slots_of(&read(&host, &mut ex, &owner).unwrap()), [(0, "matches section".to_string())]);
+    let old_matches_key = audience_key(&owner, matches);
+
+    owner.end_match(&ex.root(), &[matches]).unwrap();
+    owner.commit().unwrap();
+
+    // Still a member: the profile opens, and the matches section does not.
+    let seen = read(&host, &mut ex, &owner).unwrap();
+    assert_eq!((&seen.content[..], seen.slot_count, seen.slots.len()), (&b"members section"[..], 2, 0));
+    assert_eq!(slots_of(&read(&host, &mut current, &owner).unwrap()), [(0, "matches section".to_string())]);
+
+    // The key they were given no longer fits the slot as it is stored.
+    let json = host.get_record("did:plc:owner", &nsid::sealed(), &rkey).unwrap().unwrap();
+    let Record::Sealed(sealed) = Record::from_json(&nsid::sealed(), &json).unwrap() else { unreachable!() };
+    let (root, collection) = (owner.root(), nsid::sealed());
+    let position = Position { suite: SUITE, author: &root, collection: &collection, rkey: &rkey, part: Part::Record };
+    let outer = lock(SUITE, &[&audience_key(&owner, members)]).unwrap();
+    let stored = open_slotted(&outer, &position, &sealed.sealed).unwrap().slots;
+    let with = |key: [u8; 32]| open_slot(&position, 0, &stored[0], &lock(SUITE, &[&key]).unwrap());
+    assert_eq!(with(old_matches_key), Err(Error::Decrypt));
+    assert_eq!(&with(audience_key(&owner, matches)).unwrap()[..], b"matches section");
+}
+
 /// What a record with slots may look like is fixed: a few slot sizes, at most
 /// sixteen slots, and a lock of at most three keys on each.
 #[test]

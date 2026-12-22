@@ -96,7 +96,8 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
   succession chains, the head and the index, the keyring, and JSON round trips.
 - **Flows.** Circles, two-key locks, records for one reader, removal and
   revocation (with blobs re-sealed and old blobs deleted), bare-key readers,
-  matched keys, requiring a match, ending a match, mirrors, unverified DIDs,
+  matched keys, requiring a match, ending a match (which replaces the
+  audience keys the match gave), mirrors, unverified DIDs,
   succession, encryption key rotation, restore with member confirmation,
   multi-device keyrings, concurrent writers, 400 readers split across commits,
   and public and private links.

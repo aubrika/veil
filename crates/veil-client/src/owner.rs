@@ -1096,19 +1096,56 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         e.matched_root = Some(Bytes(other_root.0));
     }
 
-    /// Ends a match: this holder stops using the matched key, and records it
-    /// locked are deleted (they cannot be sealed again without it). The other
-    /// member keeps whatever they already decrypted.
-    pub fn end_match(&mut self, other_root: &Identity) -> Result<()> {
+    /// Ends a match. The other member keeps whatever they already decrypted,
+    /// and can open nothing written from here on:
+    ///
+    /// - This holder stops using the matched key. A record locked with it is
+    ///   deleted, and a nested slot locked with it becomes unused, since
+    ///   neither can be sealed again without it.
+    /// - The other member leaves the audiences the match gave them. Each of
+    ///   those keys is replaced, what it locks is sealed again, and the
+    ///   remaining members are delivered the new key. An imported audience
+    ///   key is someone else's to replace: the member is dropped from the
+    ///   list, and the key stays.
+    ///
+    /// `audiences` names the audiences the match gave them. Veil does not
+    /// record why a reader is in an audience, so the caller says. If the
+    /// match was their only tie to this holder (they hold no grant), they
+    /// can be delivered nothing more, and they leave every audience.
+    pub fn end_match(&mut self, other_root: &Identity, audiences: &[AudienceId]) -> Result<()> {
         let Some(pk) = self.outgoing_matched_key(other_root) else {
             return Ok(());
         };
+        for id in audiences {
+            self.audience(*id)?;
+        }
+        let has_grant = self.reader_state(other_root).is_some_and(|s| s.grant_page.is_some());
+        let leaving: Vec<AudienceId> = self
+            .keyring
+            .audiences
+            .iter()
+            .filter(|a| a.members.iter().any(|m| m.0 == other_root.0))
+            .map(|a| AudienceId(a.id.0))
+            .filter(|id| !has_grant || audiences.contains(id))
+            .collect();
         let rkey = Delivery::rkey(SUITE, &pk, &self.root());
         self.stage_delete(&nsid::delivery(), &rkey);
         let part = other_root.0.to_vec();
+        // Only the keys this holder controls are replaced, so only what they
+        // lock is sealed again.
+        let replaced: Vec<Vec<u8>> = self
+            .keyring
+            .audiences
+            .iter()
+            .filter(|a| !a.imported && leaving.iter().any(|l| l.0 == a.id.0))
+            .map(|a| a.id.0.to_vec())
+            .collect();
         let r = *other_root;
         self.reseal_where(
-            move |p| p.kind == lock_part::MATCHED && p.id == part,
+            move |p| {
+                (p.kind == lock_part::MATCHED && p.id == part)
+                    || (p.kind == lock_part::AUDIENCE && replaced.contains(&p.id))
+            },
             move |o| {
                 for e in o.keyring.veils.iter_mut() {
                     if matched_root(e) == Some(r) {
@@ -1116,11 +1153,19 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                         e.pair_keys.retain(|p| !p.matched);
                     }
                 }
+                for id in &leaving {
+                    let k = o.rng.array();
+                    let a = o.audience_mut(*id)?;
+                    a.members.retain(|m| m.0 != r.0);
+                    if !a.imported {
+                        a.key = Bytes(k);
+                    }
+                }
                 Ok(())
             },
             false,
         )?;
-        Ok(())
+        self.write_all_deliveries()
     }
 
     // -------------------------------------------------------------- records
