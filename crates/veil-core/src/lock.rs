@@ -1,0 +1,56 @@
+//! Locks: one, two or three audience keys hashed together.
+//!
+//! lock = HKDF-SHA384(ikm = keys in ascending byte order, concatenated,
+//!                    info = "veil/lock/v1" || suite || count)
+//! A reader who holds every key in a lock can rebuild it. A reader who holds
+//! only some cannot, and cannot tell which keys it needs.
+
+use crate::kdf::{hkdf32, info, label};
+use crate::suite::KEY_LEN;
+use crate::{Error, Result};
+use zeroize::Zeroizing;
+
+pub const MAX_KEYS_PER_LOCK: usize = 3;
+
+pub type Key = [u8; KEY_LEN];
+
+pub fn lock(suite: u8, keys: &[&Key]) -> Result<Zeroizing<Key>> {
+    if keys.is_empty() || keys.len() > MAX_KEYS_PER_LOCK {
+        return Err(Error::BadLock);
+    }
+    let mut sorted: Vec<&Key> = keys.to_vec();
+    sorted.sort();
+    if sorted.windows(2).any(|w| w[0] == w[1]) {
+        return Err(Error::BadLock);
+    }
+    let mut ikm = Zeroizing::new(Vec::with_capacity(KEY_LEN * sorted.len()));
+    for k in &sorted {
+        ikm.extend_from_slice(&k[..]);
+    }
+    Ok(Zeroizing::new(hkdf32(None, &ikm, &info(label::LOCK, suite, &[&[sorted.len() as u8]]))))
+}
+
+/// Every lock buildable from `keys`: all subsets of size 1 to 3. For n keys
+/// that is n + C(n,2) + C(n,3); 5,488 for n = 32. Each entry lists the indices
+/// of the keys it was built from.
+pub fn candidate_locks(suite: u8, keys: &[Key]) -> Vec<(Vec<usize>, Zeroizing<Key>)> {
+    let n = keys.len();
+    let mut out = Vec::new();
+    for i in 0..n {
+        push(&mut out, suite, keys, vec![i]);
+        for j in i + 1..n {
+            push(&mut out, suite, keys, vec![i, j]);
+            for k in j + 1..n {
+                push(&mut out, suite, keys, vec![i, j, k]);
+            }
+        }
+    }
+    out
+}
+
+fn push(out: &mut Vec<(Vec<usize>, Zeroizing<Key>)>, suite: u8, keys: &[Key], idx: Vec<usize>) {
+    let refs: Vec<&Key> = idx.iter().map(|&i| &keys[i]).collect();
+    if let Ok(l) = lock(suite, &refs) {
+        out.push((idx, l));
+    }
+}

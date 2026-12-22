@@ -1,0 +1,132 @@
+//! The signed head and the index.
+//!
+//! The index is a blob listing every Veil record except the head: collection,
+//! record key and SHA-384 of the record's canonical bytes, sorted. The head
+//! carries the suite, the identity, a counter that only rises, the locator of
+//! the home repository and the SHA-384 of the index, signed with ML-DSA-87.
+
+use crate::codec::{Reader, Writer};
+use crate::kdf::{label, sha384};
+use crate::keys::{SigningKey, VerificationKey};
+use crate::sealed::BlobRef;
+use crate::suite::*;
+use crate::{Error, Identity, Result, Rng};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Index {
+    pub entries: BTreeMap<(String, String), [u8; HASH_LEN]>,
+}
+
+impl Index {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut w = Writer::tagged("veil/index/v1");
+        w.u32(self.entries.len() as u32);
+        for ((c, r), h) in &self.entries {
+            w.str(c).str(r).raw(h);
+        }
+        w.finish()
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(b, "index");
+        r.expect_tag("veil/index/v1")?;
+        let n = r.u32()?;
+        let mut entries = BTreeMap::new();
+        let mut last: Option<(String, String)> = None;
+        for _ in 0..n {
+            let k = (r.string()?, r.string()?);
+            if last.as_ref().is_some_and(|l| l >= &k) {
+                return Err(Error::Malformed("index order"));
+            }
+            last = Some(k.clone());
+            entries.insert(k, r.array()?);
+        }
+        r.end()?;
+        Ok(Index { entries })
+    }
+
+    pub fn hash(&self) -> [u8; HASH_LEN] {
+        sha384(&[&self.to_bytes()])
+    }
+
+    pub fn put(&mut self, collection: &str, rkey: &str, record_hash: [u8; HASH_LEN]) {
+        self.entries.insert((collection.to_string(), rkey.to_string()), record_hash);
+    }
+
+    pub fn remove(&mut self, collection: &str, rkey: &str) {
+        self.entries.remove(&(collection.to_string(), rkey.to_string()));
+    }
+
+    pub fn get(&self, collection: &str, rkey: &str) -> Option<&[u8; HASH_LEN]> {
+        self.entries.get(&(collection.to_string(), rkey.to_string()))
+    }
+
+    pub fn rkeys<'a>(&'a self, collection: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.entries.keys().filter(move |(c, _)| c == collection).map(|(_, r)| r.as_str())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Head {
+    pub suite: u8,
+    pub identity: Identity,
+    pub counter: u64,
+    pub locator: String,
+    pub index_hash: [u8; HASH_LEN],
+    /// Where the index is stored. Not signed: the hash is.
+    pub index_blob: Option<BlobRef>,
+    pub signature: Vec<u8>,
+}
+
+impl Head {
+    fn signed_bytes(&self) -> Vec<u8> {
+        let mut w = Writer::tagged("veil/head/v1");
+        w.u8(self.suite).raw(&self.identity.0).u64(self.counter).str(&self.locator).raw(&self.index_hash);
+        w.finish()
+    }
+
+    /// Canonical bytes. The head is not in the index, but the conformance
+    /// suite pins its encoding.
+    pub fn canonical(&self) -> Vec<u8> {
+        let mut v = self.signed_bytes();
+        v.extend_from_slice(&Writer::default().bytes(&self.signature).0);
+        v
+    }
+
+    pub fn create(sk: &SigningKey, counter: u64, locator: &str, index: &Index, index_blob: Option<BlobRef>, rng: &mut impl Rng) -> Self {
+        let mut h = Head {
+            suite: SUITE_1,
+            identity: sk.identity(),
+            counter,
+            locator: locator.to_string(),
+            index_hash: index.hash(),
+            index_blob,
+            signature: Vec::new(),
+        };
+        h.signature = sk.sign(label::SIG_HEAD, &h.signed_bytes(), rng);
+        h
+    }
+
+    /// Steps 1 and 2 of checking: the signature against the verification key
+    /// of the pinned identity, and the counter against the highest seen.
+    pub fn verify(&self, vk: &VerificationKey, highest_seen: u64) -> Result<()> {
+        check(self.suite)?;
+        if vk.identity() != self.identity {
+            return Err(Error::IdentityMismatch);
+        }
+        vk.verify(label::SIG_HEAD, &self.signed_bytes(), &self.signature)?;
+        if self.counter < highest_seen {
+            return Err(Error::Rollback { got: self.counter, seen: highest_seen });
+        }
+        Ok(())
+    }
+
+    /// Step 3: the fetched index must hash to the signed value.
+    pub fn check_index(&self, index_bytes: &[u8]) -> Result<Index> {
+        if sha384(&[index_bytes]) != self.index_hash {
+            return Err(Error::IndexMismatch);
+        }
+        Index::from_bytes(index_bytes)
+    }
+}
