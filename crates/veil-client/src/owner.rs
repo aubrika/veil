@@ -17,8 +17,8 @@ use veil_core::head::{Head, Index, RecordPath};
 use veil_core::kdf::{format_hash, label};
 use veil_core::keyrecord::{KeyRecord, VerifiedKey};
 use veil_core::keyring::{
-    Audience, Bytes, CatalogEntry, CatalogSlots, KEYRING_STEP, KdfParams, Keyring, KeyringRecord, LockPart, OwnKeys,
-    PairKeyEntry, ReaderState, RecoveryKey, VeilEntry, lock_part,
+    Audience, Bytes, CatalogEntry, CatalogSlots, KEYRING_STEP, KdfParams, Keyring, KeyringRecord, LockPart, Member,
+    OwnKeys, PairKeyEntry, ReaderState, RecoveryKey, Tie, VeilEntry, lock_part,
 };
 use veil_core::keys::{DecryptionKey, EncryptionKey, SigningKey};
 use veil_core::link::{LinkRecord, PrivateAck, private_pointer};
@@ -395,9 +395,18 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// saved. Those are reported, not treated as a failure: the restore would
     /// otherwise leave a Veil that can never be written again.
     pub fn finish_restore(&mut self, confirmed: &[(AudienceId, Vec<ReaderId>)]) -> Result<RestoreReport> {
+        let report = self.all_or_nothing(|o| o.finish_restore_steps(confirmed))?;
+        self.restore_pending = false;
+        self.commit()?;
+        Ok(report)
+    }
+
+    fn finish_restore_steps(&mut self, confirmed: &[(AudienceId, Vec<ReaderId>)]) -> Result<RestoreReport> {
         for (id, members) in confirmed {
             let a = self.audience_mut(*id)?;
-            a.members = members.iter().map(|m| Bytes(m.0)).collect();
+            // A member the keyring already lists keeps what admitted them.
+            let tie = |id: &ReaderId| a.members.iter().find(|m| m.id.0 == id.0).and_then(|m| m.tie);
+            a.members = members.iter().map(|m| Member { id: Bytes(m.0), tie: tie(m) }).collect();
         }
         let ids: Vec<AudienceId> =
             self.keyring.audiences.iter().filter(|a| !a.imported).map(|a| AudienceId(a.id.0)).collect();
@@ -423,8 +432,6 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             .map(String::from)
             .collect();
         self.write_all_deliveries()?;
-        self.restore_pending = false;
-        self.commit()?;
         Ok(RestoreReport { unreadable, unlisted })
     }
 
@@ -547,7 +554,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                 id: AudienceId(a.id.0),
                 kind: a.kind,
                 label: a.label.clone(),
-                members: a.members.iter().map(|m| Identity(m.0)).collect(),
+                members: a.members.iter().map(|m| Identity(m.id.0)).collect(),
             })
             .collect()
     }
@@ -588,6 +595,28 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             // in the repository.
             self.pending.remove(&path);
         }
+    }
+
+    /// Runs `f`, and if it fails, puts the keyring and the staged writes back
+    /// as they were. A key replacement that fails part way, after a member
+    /// left a list or a delivery was staged for deletion, would otherwise be
+    /// published half done by the next commit.
+    ///
+    /// Blobs already uploaded stay on the host, unreferenced.
+    fn all_or_nothing<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let keyring = self.keyring.clone();
+        let pending = self.pending.clone();
+        let result = f(self);
+        if result.is_err() {
+            self.keyring = keyring;
+            self.pending = pending;
+        }
+        result
+    }
+
+    /// The records the next commit writes or deletes, in path order.
+    pub fn staged(&self) -> Vec<RecordPath> {
+        self.pending.keys().cloned().collect()
     }
 
     /// Returns whether the record will exist after the next commit.
@@ -930,7 +959,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             .keyring
             .audiences
             .iter()
-            .filter(|a| a.members.iter().any(|m| m.0 == reader.0))
+            .filter(|a| a.members.iter().any(|m| m.id.0 == reader.0))
             .map(|a| KeyEntry { kind: a.kind, key: a.key.0 })
             .collect();
         let d = Delivery { keys };
@@ -951,23 +980,39 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     }
 
     /// Admits a reader to an audience: their delivery record gains the key.
-    pub fn admit(&mut self, reader: &ReaderId, audience: AudienceId) -> Result<()> {
-        if !self.delivery_targets().contains(reader) {
-            return Err(ClientError::Invalid("reader has no grant or match; add them first".into()));
+    ///
+    /// `tie` says what admits them, and is recorded with the member: their
+    /// grant, or a match with their Veil. When the match ends, they leave
+    /// every audience the match admitted them to (see [`Owner::end_match`]).
+    /// A tie the reader does not hold is refused. A member admitted by both
+    /// is kept as admitted by the grant, which outlasts the match.
+    pub fn admit(&mut self, reader: &ReaderId, audience: AudienceId, tie: Tie) -> Result<()> {
+        let holds = match tie {
+            Tie::Grant => self.reader_state(reader).is_some_and(|s| s.grant_page.is_some()),
+            Tie::Match => self.outgoing_matched_key(reader).is_some(),
+        };
+        if !holds {
+            return Err(ClientError::Invalid(match tie {
+                Tie::Grant => "reader has no grant; add them first".into(),
+                Tie::Match => "no match with that reader".into(),
+            }));
         }
-        if self.audience(audience)?.members.iter().any(|m| m.0 == reader.0) {
+        if let Some(m) = self.audience_mut(audience)?.members.iter_mut().find(|m| m.id.0 == reader.0) {
+            if tie == Tie::Grant || m.tie.is_none() {
+                m.tie = Some(tie);
+            }
             return self.write_delivery(reader);
         }
         // Checked before the member list changes. A delivery has a fixed
         // number of slots, and a reader listed in more audiences than it can
         // carry could never be written a delivery again.
-        let held = self.keyring.audiences.iter().filter(|a| a.members.iter().any(|m| m.0 == reader.0)).count();
+        let held = self.keyring.audiences.iter().filter(|a| a.members.iter().any(|m| m.id.0 == reader.0)).count();
         if held >= DELIVERY_SLOTS {
             return Err(ClientError::Invalid(format!(
                 "reader already holds {DELIVERY_SLOTS} audience keys, the most a delivery carries"
             )));
         }
-        self.audience_mut(audience)?.members.push(Bytes(reader.0));
+        self.audience_mut(audience)?.members.push(Member { id: Bytes(reader.0), tie: Some(tie) });
         self.write_delivery(reader)
     }
 
@@ -979,16 +1024,16 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// is dropped from the member list and from their delivery, and nothing
     /// is re-sealed.
     pub fn remove(&mut self, reader: &ReaderId, audience: AudienceId) -> Result<()> {
-        let a = self.audience_mut(audience)?;
-        a.members.retain(|m| m.0 != reader.0);
-        if !a.imported {
-            self.rekey_audiences(&[audience])?;
-        }
-        self.write_all_deliveries()
+        self.all_or_nothing(|o| {
+            let a = o.audience_mut(audience)?;
+            a.members.retain(|m| m.id.0 != reader.0);
+            if a.imported { o.write_all_deliveries() } else { o.rekey_audiences(&[audience]) }
+        })
     }
 
-    /// Replaces audience keys and re-seals what they lock. Fails for an
-    /// imported audience, whose key someone else controls.
+    /// Replaces audience keys, re-seals what they lock and delivers the new
+    /// keys to the members. Fails for an imported audience, whose key someone
+    /// else controls.
     pub fn rekey_audiences(&mut self, ids: &[AudienceId]) -> Result<()> {
         for id in ids {
             if self.audience(*id)?.imported {
@@ -997,18 +1042,20 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         }
         let ids = ids.to_vec();
         let parts: Vec<Vec<u8>> = ids.iter().map(|a| a.0.to_vec()).collect();
-        self.reseal_where(
-            move |p| p.kind == lock_part::AUDIENCE && parts.contains(&p.id),
-            move |o| {
-                for id in &ids {
-                    let k = o.rng.array();
-                    o.audience_mut(*id)?.key = Bytes(k);
-                }
-                Ok(())
-            },
-            false,
-        )?;
-        Ok(())
+        self.all_or_nothing(|o| {
+            o.reseal_where(
+                move |p| p.kind == lock_part::AUDIENCE && parts.contains(&p.id),
+                move |o| {
+                    for id in &ids {
+                        let k = o.rng.array();
+                        o.audience_mut(*id)?.key = Bytes(k);
+                    }
+                    Ok(())
+                },
+                false,
+            )?;
+            o.write_all_deliveries()
+        })
     }
 
     /// Revokes a reader entirely: raises their epoch, deletes their delivery,
@@ -1016,11 +1063,15 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// replaces every audience key they held that this holder controls. They
     /// are dropped from imported audiences, whose keys stay as they are.
     pub fn revoke(&mut self, reader: &ReaderId) -> Result<()> {
+        self.all_or_nothing(|o| o.revoke_steps(reader))
+    }
+
+    fn revoke_steps(&mut self, reader: &ReaderId) -> Result<()> {
         let held: Vec<AudienceId> = self
             .keyring
             .audiences
             .iter()
-            .filter(|a| a.members.iter().any(|m| m.0 == reader.0))
+            .filter(|a| a.members.iter().any(|m| m.id.0 == reader.0))
             .map(|a| AudienceId(a.id.0))
             .collect();
         for pk in self.delivery_pair_keys(reader) {
@@ -1066,7 +1117,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                 for id in &held {
                     let k = o.rng.array();
                     let a = o.audience_mut(*id)?;
-                    a.members.retain(|m| m.0 != r.0);
+                    a.members.retain(|m| m.id.0 != r.0);
                     if !a.imported {
                         a.key = Bytes(k);
                     }
@@ -1083,17 +1134,52 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// Imports the 32-byte key a matching protocol (such as Hershel) produced
     /// on a mutual pick with another Veil. Two directional pair keys are
     /// derived and stored in that Veil's keyring entry, marked as matched.
-    /// Nothing public is written.
-    pub fn import_match(&mut self, other: &Identity, other_root: &Identity, shared: &[u8; 32]) {
+    /// On a first match, nothing public is written.
+    ///
+    /// A pair that match again get a new key, and the newest key wins: every
+    /// record and nested slot locked with the old outgoing matched key is
+    /// sealed again under the new one, and the delivery under the old key is
+    /// replaced by one under the new key. The incoming key from the earlier
+    /// match is kept, so what the other Veil sealed under it still opens. A
+    /// member who missed the new key opens nothing under it until the pair
+    /// match again. Importing the key the pair already hold changes nothing.
+    pub fn import_match(&mut self, other: &Identity, other_root: &Identity, shared: &[u8; 32]) -> Result<()> {
         let me = self.root();
         let incoming = matched_pair_key(SUITE, shared, other_root, &me);
         let outgoing = matched_pair_key(SUITE, shared, &me, other_root);
-        let e = self.keyring.veil_mut(other);
-        if !e.pair_keys.iter().any(|p| p.key.0 == *incoming) {
-            e.pair_keys.push(PairKeyEntry { key: Bytes(*incoming), matched: true });
-        }
-        e.outgoing_matched = Some(Bytes(*outgoing));
-        e.matched_root = Some(Bytes(other_root.0));
+        self.all_or_nothing(|o| {
+            let e = o.keyring.veil_mut(other);
+            if !e.pair_keys.iter().any(|p| p.key.0 == *incoming) {
+                e.pair_keys.push(PairKeyEntry { key: Bytes(*incoming), matched: true });
+            }
+            let old = o.outgoing_matched_key(other_root);
+            let set_outgoing = |o: &mut Self| {
+                let e = o.keyring.veil_mut(other);
+                e.outgoing_matched = Some(Bytes(*outgoing));
+                e.matched_root = Some(Bytes(other_root.0));
+            };
+            match old {
+                Some(old) if *old == *outgoing => Ok(()),
+                None => {
+                    set_outgoing(o);
+                    Ok(())
+                }
+                Some(old) => {
+                    let old_delivery = Delivery::rkey(SUITE, &old, &me);
+                    let part = other_root.0.to_vec();
+                    o.reseal_where(
+                        move |p| p.kind == lock_part::MATCHED && p.id == part,
+                        move |o| {
+                            set_outgoing(o);
+                            o.stage_delete(&nsid::delivery(), &old_delivery);
+                            Ok(())
+                        },
+                        false,
+                    )?;
+                    o.write_delivery(other_root)
+                }
+            }
+        })
     }
 
     /// Ends a match. The other member keeps whatever they already decrypted,
@@ -1102,31 +1188,32 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// - This holder stops using the matched key. A record locked with it is
     ///   deleted, and a nested slot locked with it becomes unused, since
     ///   neither can be sealed again without it.
-    /// - The other member leaves the audiences the match gave them. Each of
-    ///   those keys is replaced, what it locks is sealed again, and the
-    ///   remaining members are delivered the new key. An imported audience
-    ///   key is someone else's to replace: the member is dropped from the
-    ///   list, and the key stays.
+    /// - The other member leaves every audience the match admitted them to
+    ///   (see [`Owner::admit`]). Each of those keys is replaced, what it
+    ///   locks is sealed again, and the remaining members are delivered the
+    ///   new key. An imported audience key is someone else's to replace: the
+    ///   member is dropped from the list, and the key stays.
     ///
-    /// `audiences` names the audiences the match gave them. Veil does not
-    /// record why a reader is in an audience, so the caller says. If the
-    /// match was their only tie to this holder (they hold no grant), they
-    /// can be delivered nothing more, and they leave every audience.
-    pub fn end_match(&mut self, other_root: &Identity, audiences: &[AudienceId]) -> Result<()> {
+    /// A member admitted by a grant stays. One whose keyring entry records
+    /// no tie (admitted before ties were recorded) leaves, so that an
+    /// earlier keyring errs toward taking a key back. If the match was their
+    /// only tie to this holder (they hold no grant), they can be delivered
+    /// nothing more, and they leave every audience.
+    pub fn end_match(&mut self, other_root: &Identity) -> Result<()> {
+        self.all_or_nothing(|o| o.end_match_steps(other_root))
+    }
+
+    fn end_match_steps(&mut self, other_root: &Identity) -> Result<()> {
         let Some(pk) = self.outgoing_matched_key(other_root) else {
             return Ok(());
         };
-        for id in audiences {
-            self.audience(*id)?;
-        }
         let has_grant = self.reader_state(other_root).is_some_and(|s| s.grant_page.is_some());
         let leaving: Vec<AudienceId> = self
             .keyring
             .audiences
             .iter()
-            .filter(|a| a.members.iter().any(|m| m.0 == other_root.0))
+            .filter(|a| a.members.iter().any(|m| m.id.0 == other_root.0 && (!has_grant || m.tie != Some(Tie::Grant))))
             .map(|a| AudienceId(a.id.0))
-            .filter(|id| !has_grant || audiences.contains(id))
             .collect();
         let rkey = Delivery::rkey(SUITE, &pk, &self.root());
         self.stage_delete(&nsid::delivery(), &rkey);
@@ -1156,7 +1243,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                 for id in &leaving {
                     let k = o.rng.array();
                     let a = o.audience_mut(*id)?;
-                    a.members.retain(|m| m.0 != r.0);
+                    a.members.retain(|m| m.id.0 != r.0);
                     if !a.imported {
                         a.key = Bytes(k);
                     }
@@ -1364,8 +1451,10 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     /// Changes keys and seals again every record they lock:
     ///
     /// 1. Reads every record in the catalog whose lock, or the lock of one of
-    ///    whose nested slots, has a part matching `pred`, while the old keys
-    ///    still open it.
+    ///    whose nested slots, has a part matching `pred`, and every record
+    ///    with nested slots, while the old keys still open them. Sealing
+    ///    every record with slots again, whatever its locks, keeps which
+    ///    records hold a used slot from showing in which ones are rewritten.
     /// 2. Calls `mutate`, which replaces or removes keys in the keyring.
     /// 3. Seals each record read in step 1 again, slots included, under the
     ///    same key references, which now resolve to the new keys. A record
@@ -1393,7 +1482,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         let mut affected = Vec::new();
         let touches = |c: &CatalogEntry| {
             let slot_parts = c.slots.iter().flat_map(|s| s.locks.iter().flatten().flatten());
-            c.lock.iter().chain(slot_parts).any(&pred)
+            c.slots.is_some() || c.lock.iter().chain(slot_parts).any(&pred)
         };
         for entry in self.keyring.catalog.iter().filter(|c| touches(c)) {
             let lock = entry.lock.iter().map(KeyRef::from_part).collect::<Result<Vec<_>>>()?;

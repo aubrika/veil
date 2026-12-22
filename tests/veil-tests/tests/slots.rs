@@ -8,9 +8,10 @@
 use veil_client::host::Host;
 use veil_client::reader::fetch_reader_key;
 use veil_client::*;
-use veil_core::delivery::kind;
+use veil_core::delivery::{Delivery, kind};
 use veil_core::keyring::KdfParams;
 use veil_core::lock::lock;
+use veil_core::pair::matched_pair_key;
 use veil_core::record::Record;
 use veil_core::seal::{Part, Position};
 use veil_core::sealed::{
@@ -88,7 +89,7 @@ fn profile() -> Profile {
         let key = fetch_reader_key(&host, &reader.address()).unwrap();
         owner.add_reader(&key).unwrap();
         for audience in audiences {
-            owner.admit(&key.id, *audience).unwrap();
+            owner.admit(&key.id, *audience, Tie::Grant).unwrap();
         }
         key.id
     };
@@ -229,6 +230,36 @@ fn a_removed_reader_cannot_open_a_slot_afterwards() {
     assert_eq!(&with(audience_key(&p.owner, p.circle)).unwrap()[..], b"circle section");
 }
 
+/// A key replacement seals every record with slots again, not only those
+/// whose locks hold the replaced key. Otherwise which records it rewrote
+/// would tell a reader who holds only a record's lock that the record has a
+/// used slot, and when that slot's audience changed. A record without slots
+/// has nothing to hide this way, and is left as it is.
+#[test]
+fn a_key_replacement_rewrites_every_record_with_slots() {
+    let mut p = profile();
+    let unused: [Option<Slot>; 2] = [None, None];
+    let empty = p
+        .owner
+        .publish_slotted(
+            &[KeyRef::Audience(p.members)],
+            b"two unused slots",
+            &Slots { size: SLOT_SIZE, slots: &unused },
+            &[],
+        )
+        .unwrap();
+    let plain = p.owner.publish(&[KeyRef::Audience(p.members)], b"no slots", &[]).unwrap();
+    p.owner.commit().unwrap();
+    let stored = |p: &Profile, rkey: &str| p.host.get_record("did:plc:owner", &nsid::sealed(), rkey).unwrap().unwrap();
+    let (empty_before, plain_before) = (stored(&p, &empty), stored(&p, &plain));
+
+    p.owner.remove(&p.friend_id, p.circle).unwrap();
+    p.owner.commit().unwrap();
+    assert_ne!(stored(&p, &empty), empty_before, "the record whose slots are all unused was sealed again");
+    assert_eq!(stored(&p, &plain), plain_before, "the record without slots was not");
+    assert_eq!(&p.owner.read(&empty).unwrap().content[..], b"two unused slots");
+}
+
 /// Revoking a reader removes their pair key for good. A slot locked with it
 /// cannot be sealed again, so it becomes unused. The rest of the record stays.
 #[test]
@@ -322,10 +353,10 @@ fn ending_a_match_closes_the_matches_slot_to_them() {
     for (other, shared) in [(&mut ex, [1u8; 32]), (&mut current, [2u8; 32])] {
         let key = fetch_reader_key(&host, &other.address()).unwrap();
         owner.add_reader(&key).unwrap();
-        owner.import_match(&other.identity(), &other.root(), &shared);
-        other.import_match(&owner.identity(), &owner.root(), &shared);
-        owner.admit(&key.id, members).unwrap();
-        owner.admit(&key.id, matches).unwrap();
+        owner.import_match(&other.identity(), &other.root(), &shared).unwrap();
+        other.import_match(&owner.identity(), &owner.root(), &shared).unwrap();
+        owner.admit(&key.id, members, Tie::Grant).unwrap();
+        owner.admit(&key.id, matches, Tie::Match).unwrap();
     }
     let lock_for_matches = [KeyRef::Audience(matches)];
     let slots = [Some(Slot { lock: &lock_for_matches, content: b"matches section" }), None];
@@ -341,7 +372,7 @@ fn ending_a_match_closes_the_matches_slot_to_them() {
     assert_eq!(slots_of(&read(&host, &mut ex, &owner).unwrap()), [(0, "matches section".to_string())]);
     let old_matches_key = audience_key(&owner, matches);
 
-    owner.end_match(&ex.root(), &[matches]).unwrap();
+    owner.end_match(&ex.root()).unwrap();
     owner.commit().unwrap();
 
     // Still a member: the profile opens, and the matches section does not.
@@ -440,4 +471,119 @@ fn a_record_without_slots_leaves_the_keyring_as_it_was() {
     a.publish_slotted(&[KeyRef::Audience(members)], b"slotted", &Slots { size: SLOT_SIZE, slots: &slots }, &[])
         .unwrap();
     assert!(a.keyring().to_cbor().windows(5).any(|w| w == b"slots"));
+}
+
+/// An owner matched with `matched`, who is in the members audience. `friend`
+/// is granted, in the members audience and the circle. One record is under
+/// the members key, with a slot under the circle key and a slot under the
+/// matched key: the record the review's probe used.
+struct Rematch {
+    host: MemoryHost,
+    owner: TestOwner,
+    matched: TestOwner,
+    friend_id: ReaderId,
+    members: AudienceId,
+    circle: AudienceId,
+    rkey: String,
+}
+
+fn rematch() -> Rematch {
+    let host = MemoryHost::new();
+    let mut owner = veil(&host, "did:plc:owner");
+    let mut matched = veil(&host, "did:plc:matched");
+    let friend = veil(&host, "did:plc:friend");
+    let members = owner.create_audience(kind::APP, "members");
+    let circle = owner.create_audience(kind::CIRCLE, "circle");
+    let friend_id = fetch_reader_key(&host, &friend.address()).unwrap().id;
+    owner.add_reader(&fetch_reader_key(&host, &friend.address()).unwrap()).unwrap();
+    owner.admit(&friend_id, members, Tie::Grant).unwrap();
+    owner.admit(&friend_id, circle, Tie::Grant).unwrap();
+    owner.import_match(&matched.identity(), &matched.root(), &[1; 32]).unwrap();
+    matched.import_match(&owner.identity(), &owner.root(), &[1; 32]).unwrap();
+    owner.admit(&matched.root(), members, Tie::Match).unwrap();
+    let locks = [vec![KeyRef::Audience(circle)], vec![KeyRef::Matched(matched.root())]];
+    let slots = [
+        Some(Slot { lock: &locks[0], content: b"circle section" }),
+        Some(Slot { lock: &locks[1], content: b"for this match" }),
+    ];
+    let rkey = owner
+        .publish_slotted(
+            &[KeyRef::Audience(members)],
+            b"members section",
+            &Slots { size: SLOT_SIZE, slots: &slots },
+            &[],
+        )
+        .unwrap();
+    owner.commit().unwrap();
+    assert_eq!(slots_of(&read(&host, &mut matched, &owner).unwrap()), [(1, "for this match".to_string())]);
+
+    // They match again, and the matching protocol gives a new key.
+    owner.import_match(&matched.identity(), &matched.root(), &[2; 32]).unwrap();
+    matched.import_match(&owner.identity(), &owner.root(), &[2; 32]).unwrap();
+    owner.commit().unwrap();
+    Rematch { host, owner, matched, friend_id, members, circle, rkey }
+}
+
+/// The outgoing matched key `owner` derives from `shared` for `other`.
+fn matched_key(owner: &TestOwner, other: &TestOwner, shared: [u8; 32]) -> [u8; 32] {
+    *matched_pair_key(SUITE, &shared, &owner.root(), &other.root())
+}
+
+/// A matching protocol gives a new key each time a pair match again, and the
+/// newest key wins. What the old key locked is sealed again under the new
+/// one, and the delivery moves to the new key. Before, the owner could no
+/// longer open the slot under the old key, and every key replacement that
+/// touched its record failed.
+#[test]
+fn matching_again_seals_under_the_new_key() {
+    let mut r = rematch();
+    let (old, new) = (matched_key(&r.owner, &r.matched, [1; 32]), matched_key(&r.owner, &r.matched, [2; 32]));
+
+    // The slot is sealed under the new key, and no longer under the old one.
+    let json = r.host.get_record("did:plc:owner", &nsid::sealed(), &r.rkey).unwrap().unwrap();
+    let Record::Sealed(sealed) = Record::from_json(&nsid::sealed(), &json).unwrap() else { unreachable!() };
+    let (root, collection) = (r.owner.root(), nsid::sealed());
+    let position = Position { suite: SUITE, author: &root, collection: &collection, rkey: &r.rkey, part: Part::Record };
+    let outer = lock(SUITE, &[&audience_key(&r.owner, r.members)]).unwrap();
+    let stored = open_slotted(&outer, &position, &sealed.sealed).unwrap().slots;
+    let with = |key: [u8; 32]| open_slot(&position, 1, &stored[1], &lock(SUITE, &[&key]).unwrap());
+    assert_eq!(with(old), Err(Error::Decrypt));
+    assert_eq!(&with(new).unwrap()[..], b"for this match");
+
+    // The delivery moved to the new key.
+    let delivery =
+        |key: [u8; 32]| r.host.get_record("did:plc:owner", &nsid::delivery(), &Delivery::rkey(SUITE, &key, &root));
+    assert!(delivery(old).unwrap().is_none());
+    assert!(delivery(new).unwrap().is_some());
+    assert_eq!(slots_of(&read(&r.host, &mut r.matched, &r.owner).unwrap()), [(1, "for this match".to_string())]);
+
+    // Every call that failed in the review's probe succeeds.
+    r.owner.read(&r.rkey).unwrap();
+    r.owner.remove(&r.friend_id, r.circle).unwrap();
+    r.owner.rekey_audiences(&[r.members]).unwrap();
+    r.owner.commit().unwrap();
+    assert_eq!(slots_of(&read(&r.host, &mut r.matched, &r.owner).unwrap()), [(1, "for this match".to_string())]);
+    r.owner.end_match(&r.matched.root()).unwrap();
+    r.owner.commit().unwrap();
+    assert!(read(&r.host, &mut r.matched, &r.owner).is_none());
+}
+
+/// The same, ending with a revoke instead of an ended match.
+#[test]
+fn a_member_matched_again_can_be_revoked() {
+    let mut r = rematch();
+    r.owner.revoke(&r.matched.root()).unwrap();
+    r.owner.commit().unwrap();
+    assert!(read(&r.host, &mut r.matched, &r.owner).is_none());
+}
+
+/// Importing the key a pair already holds changes nothing.
+#[test]
+fn importing_the_same_match_key_again_changes_nothing() {
+    let r = rematch();
+    let mut owner = r.owner;
+    let keyring = owner.keyring().clone();
+    owner.import_match(&r.matched.identity(), &r.matched.root(), &[2; 32]).unwrap();
+    assert!(owner.keyring() == &keyring);
+    assert!(owner.staged().is_empty());
 }

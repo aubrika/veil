@@ -58,7 +58,7 @@ changes that are not made yet.
 ## A sketch of the API
 
 ```rust
-use veil_client::{Owner, KeyRef, KeyringStore, open_veil, Target, OpenOptions};
+use veil_client::{Owner, KeyRef, KeyringStore, Tie, open_veil, Target, OpenOptions};
 use veil_client::reader::fetch_reader_key;
 
 // Owner: create a Veil, a circle, grant a reader, publish under the circle.
@@ -66,7 +66,7 @@ let mut alice = Owner::create(repo, OsRng, KeyringStore::from_passphrase(pass, k
 let friends = alice.create_audience(kind::CIRCLE, "friends");
 let bob = fetch_reader_key(&host, &bob_address)?;
 alice.add_reader(&bob)?;
-alice.admit(&bob.id, friends)?;
+alice.admit(&bob.id, friends, Tie::Grant)?;
 alice.publish(&[KeyRef::Audience(friends)], b"hello", &[])?;
 alice.commit()?;
 
@@ -97,7 +97,9 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
 - **Flows.** Circles, two-key locks, records for one reader, removal and
   revocation (with blobs re-sealed and old blobs deleted), bare-key readers,
   matched keys, requiring a match, ending a match (which replaces the
-  audience keys the match gave), mirrors, unverified DIDs,
+  audience keys the match admitted the member to, as recorded at
+  admission), matching again with a new key, a key replacement that fails
+  changing nothing, mirrors, unverified DIDs,
   succession, encryption key rotation, restore with member confirmation,
   multi-device keyrings, concurrent writers, 400 readers split across commits,
   and public and private links.
@@ -108,9 +110,12 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
 - **Slots.** One sealed record with parts under different locks: each reader
   opens the parts their keys allow; from outside it looks like any other
   record; a reader removed from a circle cannot open the circle's slot
-  afterwards; revoking a reader empties their slot and keeps the record;
-  slots come through a restore; every rewrite replaces every slot; and a slot
-  is bound to its layout, record and position.
+  afterwards; revoking a reader empties each slot whose lock includes that
+  reader's own pair key or matched key, which no one else could open, and
+  keeps the rest of the record;
+  slots come through a restore; every rewrite replaces every slot; every key
+  replacement rewrites every record with slots, so which records hold a used
+  slot does not show; and a slot is bound to its layout, record and position.
 - **Swap.** No algorithm crate is used outside `suite/`; every record written
   carries the active suite; a suite a build lacks is refused; a pinned Veil is
   refused under another suite; with a second
