@@ -12,7 +12,7 @@ use crate::host::Host;
 use crate::owner::{ack_rkey, ReaderKey};
 use crate::{ClientError, Result};
 use std::collections::BTreeSet;
-use veil_core::delivery::{Delivery, DeliveryRecord};
+use veil_core::delivery::Delivery;
 use veil_core::head::Index;
 use veil_core::keyring::{Bytes, DeliveredKey, Keyring, PairKeyEntry, Succession};
 use veil_core::keys::DecryptionKey;
@@ -40,6 +40,7 @@ impl Me {
     }
 }
 
+/// The Veil to open.
 pub enum Target {
     /// An address: identity and, optionally, a locator. Verified.
     Address(Address),
@@ -51,6 +52,7 @@ pub enum Target {
     UnverifiedDid(String),
 }
 
+/// Options for [`open_veil`]. The defaults run all five steps.
 #[derive(Default, Clone)]
 pub struct OpenOptions {
     /// Stop after step 2 if the head counter has not changed since the last visit.
@@ -68,38 +70,53 @@ pub enum LockKey {
     Group,
 }
 
+/// A sealed record this reader could open.
 pub struct OpenedRecord {
     pub rkey: String,
     pub content: Zeroizing<Vec<u8>>,
+    /// The keys the record's lock was built from.
     pub lock_keys: Vec<LockKey>,
     pub blobs: Vec<SealedBlobRef>,
+    /// The lock that opened the record, kept so that its blobs can be opened.
     lock: Zeroizing<[u8; 32]>,
 }
 
+/// What [`open_veil`] found.
 pub struct Opened {
     /// The identity now pinned (differs from the target after a succession).
     pub identity: Identity,
+    /// The first identity in the succession chain.
     pub root: Identity,
+    /// The repository the Veil was read from.
     pub did: String,
+    /// False if this Veil has only been reached through a bare DID, and never
+    /// through its address.
     pub verified: bool,
     /// The head names another repository as home: this copy may be stale.
     pub mirror: bool,
+    /// The head counter.
     pub counter: u64,
+    /// The head counter is the same as on the last visit.
     pub unchanged: bool,
+    /// The successions the key record showed, as (from, to) pairs.
     pub successions: Vec<(Identity, Identity)>,
     /// Whether this owner has given this reader any visibility (steps 3–4).
     pub has_pair_key: bool,
+    /// How many audience keys this reader's deliveries carried.
     pub audience_keys: usize,
     pub records: Vec<OpenedRecord>,
     /// Records the head lists but the host did not serve.
     pub withheld: Vec<(String, String)>,
     /// Records the host served that the head does not cover (ignored).
     pub uncovered: Vec<(String, String)>,
+    /// How many sealed records the index lists, including those this reader
+    /// could not open.
     pub sealed_total: usize,
     pub index: Index,
 }
 
 impl Opened {
+    /// Fetches and opens blob `i` of an opened record.
     pub fn blob(&self, host: &impl Host, rec: &OpenedRecord, i: usize) -> Result<Zeroizing<Vec<u8>>> {
         let r = rec.blobs.get(i).ok_or_else(|| ClientError::NotFound("blob".into()))?;
         let bytes = host.get_blob(&self.did, &r.blob.cid)?;
@@ -109,6 +126,8 @@ impl Opened {
     }
 }
 
+/// Returns the identity that keys this Veil's keyring entry, if the keyring
+/// has one. `id` may be the current identity or any identity it succeeded.
 fn find_entry(keyring: &Keyring, id: &Identity) -> Option<Identity> {
     keyring
         .veils
@@ -117,8 +136,16 @@ fn find_entry(keyring: &Keyring, id: &Identity) -> Option<Identity> {
         .map(|e| Identity(e.identity.0))
 }
 
+/// Returns the last locator used for this Veil.
+fn last_locator(keyring: &Keyring, id: &Identity) -> Option<String> {
+    keyring.veil(id)?.locators.last().cloned()
+}
+
 fn fetch_record(host: &impl Host, did: &str, collection: &str, rkey: &str) -> Result<Option<Record>> {
-    host.get_record(did, collection, rkey)?.map(|v| Record::from_json(collection, &v).map_err(Into::into)).transpose()
+    let Some(json) = host.get_record(did, collection, rkey)? else {
+        return Ok(None);
+    };
+    Ok(Some(Record::from_json(collection, &json)?))
 }
 
 /// Fetches and checks a Veil's key record, for an owner about to grant to it.
@@ -143,9 +170,11 @@ fn covered(
 ) -> Result<Vec<(String, Record)>> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    for (rkey, v) in host.list_records(did, collection)? {
-        let ok = Record::from_json(collection, &v).ok().filter(|r| index.get(collection, &rkey) == Some(&r.hash()));
-        match ok {
+    for (rkey, json) in host.list_records(did, collection)? {
+        // A record that does not parse, or whose hash is not the one the index
+        // lists, is not covered.
+        let record = Record::from_json(collection, &json).ok().filter(|r| index.get(collection, &rkey) == Some(&r.hash()));
+        match record {
             Some(r) => {
                 seen.insert(rkey.clone());
                 out.push((rkey, r));
@@ -161,72 +190,93 @@ fn covered(
     Ok(out)
 }
 
+/// Opens another holder's Veil for `me`, following the five steps described
+/// in the module documentation, and records what it learned in `keyring`.
+///
+/// Returns an error if the key record or head is missing, if the key record
+/// does not lead from the expected identity ([`ClientError::WrongVeil`]), if
+/// it shows a succession that conflicts with one already pinned, or if the key
+/// record or head is older than one seen before. Records the host withholds,
+/// or serves without the index covering them, are reported in [`Opened`]
+/// rather than as errors.
 pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Target, opts: &OpenOptions) -> Result<Opened> {
-    // ---- step 1: locator and key record
-    // `from` is the identity the key record is checked against; `entry` is
-    // the keyring entry this Veil already has, if any (keyed by the identity
-    // most recently pinned, which may be a successor of `from`).
-    let (from, entry, did, verified_target) = match target {
+    // Step 1: follow the locator to the key record, and check the record
+    // against the identity we expect it to lead from.
+    //
+    // `expected` is that identity. `entry` identifies this Veil's keyring
+    // entry, if we have opened it before. Entries are keyed by the identity
+    // pinned most recently, which may be a successor of `expected`.
+    let (expected, entry, did, verified) = match target {
         Target::Address(a) => {
             let entry = find_entry(keyring, &a.identity);
+            // Use the address's locator, or else the last one used for this Veil.
             let did = a
                 .locator
                 .clone()
-                .or_else(|| entry.and_then(|id| keyring.veil(&id)?.locators.last().cloned()))
+                .or_else(|| entry.and_then(|id| last_locator(keyring, &id)))
                 .ok_or_else(|| ClientError::Invalid("no locator for this Veil".into()))?;
             (Some(a.identity), entry, did, true)
         }
         Target::Pinned(id) => {
             let id = find_entry(keyring, id).ok_or_else(|| ClientError::NotFound("Veil not in keyring".into()))?;
-            let did = keyring.veil(&id).unwrap().locators.last().cloned().ok_or_else(|| ClientError::Invalid("no locator".into()))?;
-            (Some(id), Some(id), did, keyring.veil(&id).unwrap().verified)
+            let did = last_locator(keyring, &id).ok_or_else(|| ClientError::Invalid("no locator".into()))?;
+            // unwrap(): `find_entry` only returns identities that have an entry.
+            let verified = keyring.veil(&id).unwrap().verified;
+            (Some(id), Some(id), did, verified)
         }
         Target::UnverifiedDid(did) => (None, None, did.clone(), false),
     };
     let Some(Record::Key(kr)) = fetch_record(host, &did, &nsid::key(), nsid::SELF)? else {
         return Err(ClientError::NotFound("key record".into()));
     };
-    let (from, entry, verified) = match from {
-        Some(p) => (p, entry, verified_target),
+    // A bare DID names no identity. Check the key record against the identity
+    // pinned for it if we have opened this Veil before, and otherwise against
+    // the identity the record itself claims.
+    let (expected, entry, verified) = match expected {
+        Some(expected) => (expected, entry, verified),
         None => match find_entry(keyring, &kr.identity()) {
-            Some(e) => (e, Some(e), keyring.veil(&e).unwrap().verified),
+            // unwrap(): `find_entry` only returns identities that have an entry.
+            Some(id) => (id, Some(id), keyring.veil(&id).unwrap().verified),
             None => (kr.identity(), None, false),
         },
     };
-    let vk = kr.verify_against(&from).map_err(|e| match e {
+    let checked = kr.verify_against(&expected).map_err(|e| match e {
         veil_core::Error::IdentityMismatch => ClientError::WrongVeil,
         e => e.into(),
     })?;
-    let pinned = entry.unwrap_or(from);
-    if let Some(e) = keyring.veil(&pinned) {
+    // The keyring entry that the rest of this function reads and updates.
+    let pinned = entry.unwrap_or(expected);
+    if let Some(known) = keyring.veil(&pinned) {
         // Two different successors of one identity: stop and warn.
-        for (f, to) in &vk.successions {
-            if e.successions.iter().any(|s| s.from.0 == f.0 && s.to.0 != to.0) {
+        for (from, to) in &checked.successions {
+            if known.successions.iter().any(|s| s.from.0 == from.0 && s.to.0 != to.0) {
                 return Err(veil_core::Error::SuccessionConflict.into());
             }
         }
         // The record must also lead from the identity this keyring pinned
-        // last; an older record would undo a succession.
-        if pinned != from {
+        // last. An older record would undo a succession.
+        if pinned != expected {
             kr.verify_against(&pinned).map_err(|_| ClientError::Invalid("key record predates the pinned identity".into()))?;
         }
-        if kr.identity() == pinned && kr.seq < e.key_seq {
-            return Err(veil_core::Error::Rollback { got: kr.seq, seen: e.key_seq }.into());
+        if kr.identity() == pinned && kr.seq < known.key_seq {
+            return Err(veil_core::Error::Rollback { got: kr.seq, seen: known.key_seq }.into());
         }
     }
-    let root = vk.root;
+    let root = checked.root;
 
-    // ---- step 2: head and index
+    // Step 2: fetch the head, check it, and fetch the index it names.
     let Some(Record::Head(head)) = fetch_record(host, &did, &nsid::head(), nsid::SELF)? else {
         return Err(ClientError::NotFound("head".into()));
     };
     let seen = keyring.veil(&pinned).map(|e| e.head_counter).unwrap_or(0);
-    head.verify(&vk.verification_key, seen)?;
+    head.verify(&checked.verification_key, seen)?;
+    // Record what we learned before going further. On a first visit this
+    // creates the keyring entry. After a succession it rekeys the entry to
+    // the current identity.
     {
-        // Record what was learned before going further.
         let e = keyring.veil_mut(&pinned);
-        e.identity = Bytes(vk.identity.0);
-        for (from, to) in &vk.successions {
+        e.identity = Bytes(checked.identity.0);
+        for (from, to) in &checked.successions {
             if !e.successions.iter().any(|s| s.from.0 == from.0) {
                 e.successions.push(Succession { from: Bytes(from.0), to: Bytes(to.0) });
             }
@@ -236,7 +286,8 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
         e.locators.retain(|l| *l != did);
         e.locators.push(did.clone());
     }
-    let id = vk.identity;
+    // From here on, the keyring entry is keyed by `id`.
+    let id = checked.identity;
     let unchanged = head.counter == seen && seen > 0;
     keyring.veil_mut(&id).head_counter = head.counter;
     let mut opened = Opened {
@@ -247,7 +298,7 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
         mirror: head.locator != did,
         counter: head.counter,
         unchanged,
-        successions: vk.successions.clone(),
+        successions: checked.successions.clone(),
         has_pair_key: false,
         audience_keys: 0,
         records: vec![],
@@ -262,53 +313,58 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
     let blob = head.index_blob.as_ref().ok_or_else(|| ClientError::Invalid("head has no index".into()))?;
     let index = head.check_index(&host.get_blob(&did, &blob.cid)?)?;
 
-    // ---- steps 3 and 4: pair keys and delivery
+    // Steps 3 and 4: find our pair keys and open our deliveries. This goes
+    // around at most twice: the second time after a granted pair key from an
+    // earlier visit turns out to be stale, and the grants have been scanned.
     let mut scanned = false;
     loop {
-        if keyring.veil(&id).unwrap().pair_keys.iter().all(|p| p.matched) && !scanned {
+        // unwrap(): the entry was created or rekeyed to `id` in step 2.
+        let holds_granted = keyring.veil(&id).unwrap().pair_keys.iter().any(|p| !p.matched);
+        if !holds_granted && !scanned {
             scan_grants(host, &did, &index, keyring, me, &id, &root, &mut opened)?;
             scanned = true;
         }
         let pair_keys: Vec<PairKeyEntry> = keyring.veil(&id).unwrap().pair_keys.clone();
         let deliveries: Vec<(String, Record)> = if opts.fetch_one_delivery {
-            let mut v = Vec::new();
+            let mut found = Vec::new();
             for p in &pair_keys {
                 let rkey = Delivery::rkey(veil_core::suite::SUITE_1, &p.key.0, &root);
                 if let Some(r) = fetch_record(host, &did, &nsid::delivery(), &rkey)?
                     && index.get(&nsid::delivery(), &rkey) == Some(&r.hash())
                 {
-                    v.push((rkey, r));
+                    found.push((rkey, r));
                 }
             }
-            v
+            found
         } else {
             covered(host, &did, &index, &nsid::delivery(), &mut opened.withheld, &mut opened.uncovered)?
         };
         let mut keys: Vec<DeliveredKey> = Vec::new();
-        let mut granted_found = false;
+        let mut opened_with_granted = false;
         for p in &pair_keys {
             let rkey = Delivery::rkey(veil_core::suite::SUITE_1, &p.key.0, &root);
-            if let Some((_, Record::Delivery(d))) = deliveries.iter().find(|(r, _)| *r == rkey) {
-                let d: &DeliveryRecord = d;
-                if let Ok(del) = Delivery::open(d, &p.key.0, &root, &rkey) {
-                    granted_found |= !p.matched;
-                    for (kind, key) in del.keys {
-                        if !keys.iter().any(|k| k.key.0 == key) {
-                            keys.push(DeliveredKey { kind, key: Bytes(key) });
-                        }
-                    }
+            let Some((_, Record::Delivery(record))) = deliveries.iter().find(|(r, _)| *r == rkey) else {
+                continue;
+            };
+            let Ok(delivery) = Delivery::open(record, &p.key.0, &root, &rkey) else {
+                continue;
+            };
+            opened_with_granted |= !p.matched;
+            for (kind, key) in delivery.keys {
+                if !keys.iter().any(|k| k.key.0 == key) {
+                    keys.push(DeliveredKey { kind, key: Bytes(key) });
                 }
             }
         }
         let has_granted = pair_keys.iter().any(|p| !p.matched);
-        if has_granted && !granted_found && !scanned {
-            // The granted pair key opens no delivery: the epoch may have been
-            // raised. Forget it and look for a grant again.
+        if has_granted && !opened_with_granted {
+            // Our granted pair key opens no delivery, so the owner may have
+            // raised its epoch. Forget the key, and look for a new grant if we
+            // have not already scanned the grants on this visit.
             keyring.veil_mut(&id).pair_keys.retain(|p| p.matched);
-            continue;
-        }
-        if has_granted && !granted_found {
-            keyring.veil_mut(&id).pair_keys.retain(|p| p.matched);
+            if !scanned {
+                continue;
+            }
         }
         let e = keyring.veil_mut(&id);
         e.audience_keys = keys;
@@ -317,12 +373,14 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
         break;
     }
 
-    // ---- step 5: candidate locks and sealed records
+    // Step 5: build every lock our keys could have made, and open each sealed
+    // record that one of them matches.
     let e = keyring.veil(&id).unwrap();
-    let mut cands: Vec<([u8; 32], LockKey)> = Vec::new();
-    let mut add = |k: [u8; 32], d: LockKey| {
-        if !cands.iter().any(|c| c.0 == k) {
-            cands.push((k, d));
+    // A key we hold for more than one reason is listed once, under the first.
+    let mut candidates: Vec<CandidateKey> = Vec::new();
+    let mut add = |key: [u8; 32], source: LockKey| {
+        if !candidates.iter().any(|c| c.key == key) {
+            candidates.push(CandidateKey { key, source });
         }
     };
     for k in &e.audience_keys {
@@ -334,22 +392,24 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
     for g in &keyring.groups {
         add(g.key.0, LockKey::Group);
     }
-    let keys: Vec<[u8; 32]> = cands.iter().map(|c| c.0).collect();
+    let keys: Vec<[u8; 32]> = candidates.iter().map(|c| c.key).collect();
     let locks = candidate_locks(veil_core::suite::SUITE_1, &keys);
     let sealed = covered(host, &did, &index, &nsid::sealed(), &mut opened.withheld, &mut opened.uncovered)?;
     opened.sealed_total = index.rkeys(&nsid::sealed()).count();
     let coll = nsid::sealed();
     for (rkey, rec) in sealed {
         let Record::Sealed(s) = rec else { continue };
-        let Some((idx, l)) = locks.iter().find(|(_, l)| s.sealed.matches(s.suite, l)) else { continue };
+        let Some((key_indices, lock)) = locks.iter().find(|(_, lock)| s.sealed.matches(s.suite, lock)) else {
+            continue;
+        };
         let pos = Position { suite: s.suite, author: &root, collection: &coll, rkey: &rkey, part: Part::Record };
-        if let Ok(content) = open_content(l, &pos, &s.sealed) {
+        if let Ok(content) = open_content(lock, &pos, &s.sealed) {
             opened.records.push(OpenedRecord {
                 rkey,
                 content,
-                lock_keys: idx.iter().map(|&i| cands[i].1.clone()).collect(),
+                lock_keys: key_indices.iter().map(|&i| candidates[i].source.clone()).collect(),
                 blobs: s.blobs,
-                lock: l.clone(),
+                lock: lock.clone(),
             });
         }
     }
@@ -357,6 +417,15 @@ pub fn open_veil(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Targ
     Ok(opened)
 }
 
+/// A key that may have gone into a sealed record's lock, and where the reader
+/// got it.
+struct CandidateKey {
+    key: [u8; 32],
+    source: LockKey,
+}
+
+/// Step 3: tries every grant entry in the Veil, and adds each pair key that
+/// one of `me`'s keys opens to the keyring entry `id`.
 #[allow(clippy::too_many_arguments)]
 fn scan_grants(
     host: &impl Host,
@@ -369,6 +438,8 @@ fn scan_grants(
     opened: &mut Opened,
 ) -> Result<()> {
     let pages = covered(host, did, index, &nsid::grant(), &mut opened.withheld, &mut opened.uncovered)?;
+    // Try every decryption key we have, so that a grant made to a key we
+    // have since rotated is still found.
     for (_, rec) in pages {
         let Record::Grant(page) = rec else { continue };
         for dk in &me.keys {
@@ -405,13 +476,13 @@ pub fn check_link(host: &impl Host, keyring: &mut Keyring, me: &Me, account: &st
             let addr = Address::parse(&veil)?;
             let o = open_veil(host, keyring, me, &Target::Address(addr.clone()), &OpenOptions::default())?;
             let rkey = ack_rkey(account);
-            let ok = match fetch_record(host, &o.did, &nsid::link(), &rkey)? {
+            let acknowledged = match fetch_record(host, &o.did, &nsid::link(), &rkey)? {
                 Some(r) if o.index.get(&nsid::link(), &rkey) == Some(&r.hash()) => {
                     r == Record::Link(LinkRecord::Acknowledgement { account: account.to_string() })
                 }
                 _ => false,
             };
-            Ok(if ok { LinkStatus::Confirmed(addr) } else { LinkStatus::Unacknowledged(addr) })
+            Ok(if acknowledged { LinkStatus::Confirmed(addr) } else { LinkStatus::Unacknowledged(addr) })
         }
         LinkRecord::PrivatePointer { pointer } => {
             let Some(addr) = candidate else { return Ok(LinkStatus::Private) };

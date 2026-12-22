@@ -11,10 +11,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use veil_core::sealed::BlobRef;
 
+/// One repository's contents.
 #[derive(Clone, Default, Debug)]
 pub struct RepoState {
     pub records: BTreeMap<(String, String), Value>,
+    /// Blobs by CID.
     pub blobs: HashMap<String, Vec<u8>>,
+    /// Counts applied writes. The current commit is `commit-{commit}`.
     pub commit: u64,
 }
 
@@ -25,15 +28,17 @@ struct State {
     withheld: BTreeSet<(String, String, String)>,
     /// If set for a DID, reads are served from this snapshot.
     stale: HashMap<String, RepoState>,
-    /// Number of read requests served, by DID and collection.
+    /// Every read request served, as (DID, collection), in order.
     reads: Vec<(String, String)>,
 }
 
+/// A set of repositories held in memory. Clones share the same state.
 #[derive(Clone, Default)]
 pub struct MemoryHost {
     state: Arc<Mutex<State>>,
 }
 
+/// Returns the CID a PDS would give a blob with these bytes.
 pub fn blob_cid(bytes: &[u8]) -> String {
     // CIDv1, raw codec (0x55), sha2-256 multihash, base32 multibase.
     let mut raw = vec![0x01, 0x55, 0x12, 0x20];
@@ -41,6 +46,7 @@ pub fn blob_cid(bytes: &[u8]) -> String {
     format!("b{}", data_encoding::BASE32_NOPAD.encode(&raw).to_ascii_lowercase())
 }
 
+/// Adds the CID of every blob that a record's JSON refers to, at any depth.
 fn referenced_blobs(v: &Value, out: &mut BTreeSet<String>) {
     match v {
         Value::Object(o) => {
@@ -67,10 +73,13 @@ impl MemoryHost {
         MemoryRepo { host: self.clone(), did: did.to_string() }
     }
 
+    /// Returns write access to a repository, which need not exist yet.
     pub fn repo(&self, did: &str) -> MemoryRepo {
         MemoryRepo { host: self.clone(), did: did.to_string() }
     }
 
+    /// Returns a copy of a repository's contents, ignoring any stale snapshot
+    /// being served for it.
     pub fn snapshot(&self, did: &str) -> RepoState {
         self.state.lock().unwrap().repos.get(did).cloned().unwrap_or_default()
     }
@@ -103,14 +112,18 @@ impl MemoryHost {
         }
     }
 
+    /// Returns how many records a collection holds.
     pub fn record_count(&self, did: &str, collection: &str) -> usize {
         self.snapshot(did).records.keys().filter(|(c, _)| c == collection).count()
     }
 
+    /// Returns every read request served so far, as (DID, collection).
     pub fn reads(&self) -> Vec<(String, String)> {
         self.state.lock().unwrap().reads.clone()
     }
 
+    /// Runs `f` on the repository that reads of `did` see (a stale snapshot,
+    /// if one is set), along with the set of withheld records.
     fn view<T>(&self, did: &str, f: impl FnOnce(&RepoState, &BTreeSet<(String, String, String)>) -> T) -> Result<T> {
         let st = self.state.lock().unwrap();
         let repo = st.stale.get(did).or_else(|| st.repos.get(did)).ok_or_else(|| ClientError::NotFound(did.to_string()))?;
@@ -145,6 +158,7 @@ impl Host for MemoryHost {
     }
 }
 
+/// Write access to one repository of a [`MemoryHost`].
 #[derive(Clone)]
 pub struct MemoryRepo {
     host: MemoryHost,
@@ -158,11 +172,11 @@ impl MemoryRepo {
 }
 
 impl Host for MemoryRepo {
-    fn get_record(&self, did: &str, c: &str, r: &str) -> Result<Option<Value>> {
-        self.host.get_record(did, c, r)
+    fn get_record(&self, did: &str, collection: &str, rkey: &str) -> Result<Option<Value>> {
+        self.host.get_record(did, collection, rkey)
     }
-    fn list_records(&self, did: &str, c: &str) -> Result<Vec<(String, Value)>> {
-        self.host.list_records(did, c)
+    fn list_records(&self, did: &str, collection: &str) -> Result<Vec<(String, Value)>> {
+        self.host.list_records(did, collection)
     }
     fn get_blob(&self, did: &str, cid: &str) -> Result<Vec<u8>> {
         self.host.get_blob(did, cid)
@@ -177,7 +191,8 @@ impl Repo for MemoryRepo {
     fn upload_blob(&self, bytes: &[u8]) -> Result<BlobRef> {
         let cid = blob_cid(bytes);
         let mut st = self.host.state.lock().unwrap();
-        st.repos.get_mut(&self.did).ok_or(ClientError::NotFound(self.did.clone()))?.blobs.insert(cid.clone(), bytes.to_vec());
+        let repo = st.repos.get_mut(&self.did).ok_or(ClientError::NotFound(self.did.clone()))?;
+        repo.blobs.insert(cid.clone(), bytes.to_vec());
         Ok(BlobRef { cid, size: bytes.len() as u64 })
     }
 
@@ -208,36 +223,39 @@ impl Repo for MemoryRepo {
         {
             return Err(ClientError::Conflict);
         }
-        // Validate everything before changing anything: atomic.
+        // Apply the writes to a copy and check the result, so that a failure
+        // leaves the repository unchanged.
         let mut next = repo.records.clone();
         for w in writes {
-            let k = (w.collection().to_string(), w.rkey().to_string());
+            let key = (w.collection().to_string(), w.rkey().to_string());
             match w {
                 Write::Create { value, .. } => {
-                    if next.insert(k.clone(), value.clone()).is_some() {
-                        return Err(ClientError::Host(format!("record already exists: {}/{}", k.0, k.1)));
+                    if next.insert(key.clone(), value.clone()).is_some() {
+                        return Err(ClientError::Host(format!("record already exists: {}/{}", key.0, key.1)));
                     }
                 }
                 Write::Update { value, .. } => {
-                    next.insert(k, value.clone());
+                    next.insert(key, value.clone());
                 }
                 Write::Delete { .. } => {
-                    if next.remove(&k).is_none() {
-                        return Err(ClientError::Host(format!("could not find record: {}/{}", k.0, k.1)));
+                    if next.remove(&key).is_none() {
+                        return Err(ClientError::Host(format!("could not find record: {}/{}", key.0, key.1)));
                     }
                 }
             }
         }
         let mut refs = BTreeSet::new();
         next.values().for_each(|v| referenced_blobs(v, &mut refs));
+        // Every blob a record refers to must have been uploaded.
         for v in next.values() {
-            let mut r = BTreeSet::new();
-            referenced_blobs(v, &mut r);
-            if let Some(missing) = r.iter().find(|c| !repo.blobs.contains_key(*c)) {
+            let mut record_refs = BTreeSet::new();
+            referenced_blobs(v, &mut record_refs);
+            if let Some(missing) = record_refs.iter().find(|c| !repo.blobs.contains_key(*c)) {
                 return Err(ClientError::Host(format!("blob not found: {missing}")));
             }
         }
-        // Blobs referenced before but not after are deleted, as the PDS does.
+        // Blobs that were referenced before these writes and are not referenced
+        // after them are deleted, as the reference PDS does.
         let mut before = BTreeSet::new();
         repo.records.values().for_each(|v| referenced_blobs(v, &mut before));
         for gone in before.difference(&refs) {

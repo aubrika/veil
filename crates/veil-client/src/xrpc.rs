@@ -5,16 +5,22 @@ use crate::{ClientError, Result};
 use serde_json::{json, Value};
 use veil_core::sealed::BlobRef;
 
+/// Read access to the repositories on one PDS.
 pub struct XrpcHost {
     base: String,
     agent: ureq::Agent,
 }
 
-fn err(e: impl std::fmt::Display) -> ClientError {
+/// The largest response body we read: 64 MiB.
+const MAX_RESPONSE_BYTES: u64 = 64 << 20;
+
+fn host_error(e: impl std::fmt::Display) -> ClientError {
     ClientError::Host(e.to_string())
 }
 
 impl XrpcHost {
+    /// Returns a host for the PDS at `base_url`. Nothing is sent until the
+    /// first request.
     pub fn new(base_url: &str) -> Self {
         let agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
         XrpcHost { base: base_url.trim_end_matches('/').to_string(), agent }
@@ -24,38 +30,43 @@ impl XrpcHost {
         format!("{}/xrpc/{method}", self.base)
     }
 
-    fn get_json(&self, method: &str, q: &[(&str, &str)], auth: Option<&str>) -> Result<(u16, Value)> {
-        let mut r = self.agent.get(&self.url(method));
-        for (k, v) in q {
-            r = r.query(k, v);
+    /// Calls an XRPC query and returns the HTTP status and the JSON body. A
+    /// body that is not JSON comes back as `Value::Null`.
+    fn get_json(&self, method: &str, query: &[(&str, &str)], auth: Option<&str>) -> Result<(u16, Value)> {
+        let mut request = self.agent.get(&self.url(method));
+        for (name, value) in query {
+            request = request.query(name, value);
         }
-        if let Some(t) = auth {
-            r = r.header("Authorization", &format!("Bearer {t}"));
+        if let Some(token) = auth {
+            request = request.header("Authorization", &format!("Bearer {token}"));
         }
-        let mut resp = r.call().map_err(err)?;
+        let mut resp = request.call().map_err(host_error)?;
         let status = resp.status().as_u16();
-        let body = resp.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(err)?;
+        let body = resp.body_mut().with_config().limit(MAX_RESPONSE_BYTES).read_to_vec().map_err(host_error)?;
         Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
     }
 
+    /// Calls an XRPC procedure and returns the HTTP status and the JSON body.
+    /// A body that is not JSON comes back as `Value::Null`.
     fn post_json(&self, method: &str, body: &Value, auth: Option<&str>) -> Result<(u16, Value)> {
-        let mut r = self.agent.post(&self.url(method));
-        if let Some(t) = auth {
-            r = r.header("Authorization", &format!("Bearer {t}"));
+        let mut request = self.agent.post(&self.url(method));
+        if let Some(token) = auth {
+            request = request.header("Authorization", &format!("Bearer {token}"));
         }
-        let mut resp = r.send_json(body).map_err(err)?;
+        let mut resp = request.send_json(body).map_err(host_error)?;
         let status = resp.status().as_u16();
-        let body = resp.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(err)?;
+        let body = resp.body_mut().with_config().limit(MAX_RESPONSE_BYTES).read_to_vec().map_err(host_error)?;
         Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
     }
 
     /// Signs in to an existing account and returns write access to its repository.
     pub fn login(self, identifier: &str, password: &str) -> Result<XrpcRepo> {
-        let (s, v) = self.post_json("com.atproto.server.createSession", &json!({ "identifier": identifier, "password": password }), None)?;
-        if s != 200 {
-            return Err(ClientError::Host(format!("createSession {s}: {v}")));
+        let request = json!({ "identifier": identifier, "password": password });
+        let (status, body) = self.post_json("com.atproto.server.createSession", &request, None)?;
+        if status != 200 {
+            return Err(ClientError::Host(format!("createSession {status}: {body}")));
         }
-        session(self, &v)
+        session(self, &body)
     }
 
     /// Creates an account. A Veil gets an atproto identity of its own, linked
@@ -65,18 +76,19 @@ impl XrpcHost {
         if let Some(i) = invite {
             body["inviteCode"] = json!(i);
         }
-        let (s, v) = self.post_json("com.atproto.server.createAccount", &body, None)?;
-        if s != 200 {
-            return Err(ClientError::Host(format!("createAccount {s}: {v}")));
+        let (status, resp) = self.post_json("com.atproto.server.createAccount", &body, None)?;
+        if status != 200 {
+            return Err(ClientError::Host(format!("createAccount {status}: {resp}")));
         }
-        session(self, &v)
+        session(self, &resp)
     }
 }
 
-fn session(host: XrpcHost, v: &Value) -> Result<XrpcRepo> {
+/// Builds write access from a `createSession` or `createAccount` response.
+fn session(host: XrpcHost, resp: &Value) -> Result<XrpcRepo> {
     Ok(XrpcRepo {
-        did: v["did"].as_str().ok_or_else(|| err("no did"))?.to_string(),
-        token: v["accessJwt"].as_str().ok_or_else(|| err("no token"))?.to_string(),
+        did: resp["did"].as_str().ok_or_else(|| host_error("no did"))?.to_string(),
+        token: resp["accessJwt"].as_str().ok_or_else(|| host_error("no token"))?.to_string(),
         host,
     })
 }
@@ -87,17 +99,22 @@ pub fn random_handle(rng: &mut impl veil_core::Rng, domain: &str) -> String {
     format!("v{}.{}", data_encoding::BASE32_NOPAD.encode(&b).to_ascii_lowercase(), domain.trim_start_matches('.'))
 }
 
+/// Returns the record key at the end of an `at://` URI.
 fn rkey_of(uri: &str) -> String {
     uri.rsplit('/').next().unwrap_or_default().to_string()
 }
 
 impl Host for XrpcHost {
     fn get_record(&self, did: &str, collection: &str, rkey: &str) -> Result<Option<Value>> {
-        let (s, v) = self.get_json("com.atproto.repo.getRecord", &[("repo", did), ("collection", collection), ("rkey", rkey)], None)?;
-        match s {
-            200 => Ok(Some(v["value"].clone())),
-            400 | 404 if v["error"] == "RecordNotFound" || s == 404 => Ok(None),
-            _ => Err(ClientError::Host(format!("getRecord {s}: {v}"))),
+        let query = [("repo", did), ("collection", collection), ("rkey", rkey)];
+        let (status, body) = self.get_json("com.atproto.repo.getRecord", &query, None)?;
+        match status {
+            200 => Ok(Some(body["value"].clone())),
+            // Hosts report a missing record either as 400 with the error
+            // `RecordNotFound`, or as a plain 404.
+            400 if body["error"] == "RecordNotFound" => Ok(None),
+            404 => Ok(None),
+            _ => Err(ClientError::Host(format!("getRecord {status}: {body}"))),
         }
     }
 
@@ -109,15 +126,17 @@ impl Host for XrpcHost {
             if let Some(c) = &cursor {
                 q.push(("cursor", c));
             }
-            let (s, v) = self.get_json("com.atproto.repo.listRecords", &q, None)?;
-            if s != 200 {
-                return Err(ClientError::Host(format!("listRecords {s}: {v}")));
+            let (status, body) = self.get_json("com.atproto.repo.listRecords", &q, None)?;
+            if status != 200 {
+                return Err(ClientError::Host(format!("listRecords {status}: {body}")));
             }
-            let recs = v["records"].as_array().cloned().unwrap_or_default();
+            let recs = body["records"].as_array().cloned().unwrap_or_default();
             for r in &recs {
                 out.push((rkey_of(r["uri"].as_str().unwrap_or_default()), r["value"].clone()));
             }
-            match v["cursor"].as_str() {
+            // An empty page ends the listing even if it carries a cursor, so
+            // that a host that always returns one cannot keep us looping.
+            match body["cursor"].as_str() {
                 Some(c) if !recs.is_empty() => cursor = Some(c.to_string()),
                 _ => break,
             }
@@ -126,14 +145,21 @@ impl Host for XrpcHost {
     }
 
     fn get_blob(&self, did: &str, cid: &str) -> Result<Vec<u8>> {
-        let mut resp = self.agent.get(&self.url("com.atproto.sync.getBlob")).query("did", did).query("cid", cid).call().map_err(err)?;
+        let mut resp = self
+            .agent
+            .get(&self.url("com.atproto.sync.getBlob"))
+            .query("did", did)
+            .query("cid", cid)
+            .call()
+            .map_err(host_error)?;
         if resp.status().as_u16() != 200 {
             return Err(ClientError::NotFound(format!("blob {cid}")));
         }
-        resp.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(err)
+        resp.body_mut().with_config().limit(MAX_RESPONSE_BYTES).read_to_vec().map_err(host_error)
     }
 }
 
+/// Write access to one repository on a PDS, signed in as its account.
 pub struct XrpcRepo {
     host: XrpcHost,
     did: String,
@@ -141,11 +167,11 @@ pub struct XrpcRepo {
 }
 
 impl Host for XrpcRepo {
-    fn get_record(&self, did: &str, c: &str, r: &str) -> Result<Option<Value>> {
-        self.host.get_record(did, c, r)
+    fn get_record(&self, did: &str, collection: &str, rkey: &str) -> Result<Option<Value>> {
+        self.host.get_record(did, collection, rkey)
     }
-    fn list_records(&self, did: &str, c: &str) -> Result<Vec<(String, Value)>> {
-        self.host.list_records(did, c)
+    fn list_records(&self, did: &str, collection: &str) -> Result<Vec<(String, Value)>> {
+        self.host.list_records(did, collection)
     }
     fn get_blob(&self, did: &str, cid: &str) -> Result<Vec<u8>> {
         self.host.get_blob(did, cid)
@@ -165,29 +191,29 @@ impl Repo for XrpcRepo {
             .header("Authorization", &format!("Bearer {}", self.token))
             .header("Content-Type", "application/octet-stream")
             .send(bytes)
-            .map_err(err)?;
-        let s = resp.status().as_u16();
-        let v: Value = resp.body_mut().read_json().map_err(err)?;
-        if s != 200 {
-            return Err(ClientError::Host(format!("uploadBlob {s}: {v}")));
+            .map_err(host_error)?;
+        let status = resp.status().as_u16();
+        let body: Value = resp.body_mut().read_json().map_err(host_error)?;
+        if status != 200 {
+            return Err(ClientError::Host(format!("uploadBlob {status}: {body}")));
         }
-        let b = &v["blob"];
+        let blob = &body["blob"];
         Ok(BlobRef {
-            cid: b["ref"]["$link"].as_str().ok_or_else(|| err("no blob cid"))?.to_string(),
-            size: b["size"].as_u64().ok_or_else(|| err("no blob size"))?,
+            cid: blob["ref"]["$link"].as_str().ok_or_else(|| host_error("no blob cid"))?.to_string(),
+            size: blob["size"].as_u64().ok_or_else(|| host_error("no blob size"))?,
         })
     }
 
     fn latest_commit(&self) -> Result<Option<String>> {
-        let (s, v) = self.host.get_json("com.atproto.sync.getLatestCommit", &[("did", &self.did)], None)?;
-        match s {
-            200 => Ok(v["cid"].as_str().map(String::from)),
+        let (status, body) = self.host.get_json("com.atproto.sync.getLatestCommit", &[("did", &self.did)], None)?;
+        match status {
+            200 => Ok(body["cid"].as_str().map(String::from)),
             _ => Ok(None),
         }
     }
 
     fn apply_writes(&self, writes: &[Write], swap_commit: Option<&str>) -> Result<()> {
-        let ws: Vec<Value> = writes
+        let writes: Vec<Value> = writes
             .iter()
             .map(|w| match w {
                 Write::Create { collection, rkey, value } => {
@@ -201,15 +227,15 @@ impl Repo for XrpcRepo {
                 }
             })
             .collect();
-        let mut body = json!({ "repo": self.did, "writes": ws });
-        if let Some(s) = swap_commit {
-            body["swapCommit"] = json!(s);
+        let mut request = json!({ "repo": self.did, "writes": writes });
+        if let Some(commit) = swap_commit {
+            request["swapCommit"] = json!(commit);
         }
-        let (s, v) = self.host.post_json("com.atproto.repo.applyWrites", &body, Some(&self.token))?;
-        match s {
+        let (status, body) = self.host.post_json("com.atproto.repo.applyWrites", &request, Some(&self.token))?;
+        match status {
             200 => Ok(()),
-            400 if v["error"] == "InvalidSwap" => Err(ClientError::Conflict),
-            _ => Err(ClientError::Host(format!("applyWrites {s}: {v}"))),
+            400 if body["error"] == "InvalidSwap" => Err(ClientError::Conflict),
+            _ => Err(ClientError::Host(format!("applyWrites {status}: {body}"))),
         }
     }
 }
