@@ -130,3 +130,8 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
   another device between two of this one's, and the 32-key delivery limit.
 - **Real PDS.** Atomic writes, `swapCommit`, blob deletion, more than 200 writes,
   restore, and byte-exact round trips.
+
+## Licence
+
+Code, lexicons and test vectors are under MPL-2.0 (`LICENSE`). This README and
+the documents in `docs/` are under CC BY-SA 4.0 (`docs/LICENSE.md`).
