@@ -214,6 +214,7 @@ fn keyring_round_trip() {
         key_seq: 0,
         head_counter: 1,
         locator: "did:plc:x".into(),
+        retired_decryption_seeds: vec![],
     });
     kr.veil_mut(&sk.identity()).locators.push("did:plc:y".into());
     let kdf = KdfParams::insecure_fast(&mut r);

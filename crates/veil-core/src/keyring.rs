@@ -67,6 +67,9 @@ pub struct OwnKeys {
     pub head_counter: u64,
     /// DID of the repository that hosts this Veil.
     pub locator: String,
+    /// Decryption keys replaced by a later key record, kept so grants
+    /// addressed to them can still be opened.
+    pub retired_decryption_seeds: Vec<Bytes<64>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
@@ -85,8 +88,6 @@ pub struct ReaderState {
     pub id: B48,
     /// True if addressed by a bare ML-KEM key rather than a Veil.
     pub bare: bool,
-    #[serde(with = "serde_bytes")]
-    pub encryption_key: Vec<u8>,
     pub epoch: u32,
     /// Where this reader's grant entry sits, if it has one.
     pub grant_page: Option<String>,
@@ -137,6 +138,8 @@ pub struct VeilEntry {
     pub pair_keys: Vec<PairKeyEntry>,
     /// This holder's matched pair key for that owner, if they matched.
     pub outgoing_matched: Option<B32>,
+    /// That owner's root identity, recorded when they matched.
+    pub matched_root: Option<B48>,
     /// Audience keys that owner delivered.
     pub audience_keys: Vec<DeliveredKey>,
     /// Successions followed. Two different successors of one identity mean a
@@ -218,6 +221,7 @@ impl Keyring {
             head_counter: 0,
             pair_keys: vec![],
             outgoing_matched: None,
+            matched_root: None,
             audience_keys: vec![],
             successions: vec![],
         });

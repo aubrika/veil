@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/veil-core"]
+members = ["crates/veil-core", "crates/veil-client"]
 
 [workspace.package]
 version = "0.1.0"

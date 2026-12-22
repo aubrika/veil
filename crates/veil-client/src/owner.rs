@@ -1,0 +1,961 @@
+//! Everything a holder does to their own Veil.
+//!
+//! Changes are staged, then [`Owner::commit`] writes them. Each commit uploads
+//! a new index and writes the changed records and a new signed head in one
+//! atomic repository write, so a reader never sees a record the head does not
+//! cover. A change too large for one write (the reference PDS allows 200
+//! writes and a 1 MB body) is split into several, each with its own head.
+
+use crate::host::{Repo, Write};
+use crate::{ClientError, Result};
+use std::collections::BTreeMap;
+use veil_core::address::{random_rkey, reader_id_of_bare_key, rkey_from_bytes};
+use veil_core::delivery::Delivery;
+use veil_core::grant::{seal_entry, GrantPage};
+use veil_core::head::{Head, Index};
+use veil_core::kdf::sha384;
+use veil_core::keyrecord::KeyRecord;
+use veil_core::keyring::{
+    lock_part, Audience, Bytes, CatalogEntry, KdfParams, Keyring, KeyringRecord, LockPart, OwnKeys, PairKeyEntry, ReaderState,
+};
+use veil_core::keys::{DecryptionKey, EncryptionKey, SigningKey};
+use veil_core::link::{private_pointer, LinkRecord, PrivateAck};
+use veil_core::lock::lock;
+use veil_core::nsid;
+use veil_core::pair::{granted_pair_key, matched_pair_key};
+use veil_core::record::Record;
+use veil_core::seal::{Part, Position};
+use veil_core::sealed::{open_blob, open_content, seal_blob, seal_content, SealedBlobRef, SealedRecord};
+use veil_core::suite::{GRANT_ENTRIES_PER_PAGE, SUITE_1};
+use veil_core::{Address, Identity, ReaderId, Rng};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
+pub struct AudienceId(pub [u8; 16]);
+
+/// One key in a lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyRef {
+    Audience(AudienceId),
+    /// The current granted pair key for one reader.
+    Reader(ReaderId),
+    /// This holder's matched pair key for another Veil (by its root identity).
+    Matched(Identity),
+    /// A group key from the keyring.
+    Group([u8; 16]),
+}
+
+impl KeyRef {
+    fn to_part(self) -> LockPart {
+        match self {
+            KeyRef::Audience(a) => LockPart { kind: lock_part::AUDIENCE, id: a.0.to_vec() },
+            KeyRef::Reader(r) => LockPart { kind: lock_part::PAIR, id: r.0.to_vec() },
+            KeyRef::Matched(i) => LockPart { kind: lock_part::MATCHED, id: i.0.to_vec() },
+            KeyRef::Group(g) => LockPart { kind: lock_part::GROUP, id: g.to_vec() },
+        }
+    }
+    fn from_part(p: &LockPart) -> Result<Self> {
+        let bad = || ClientError::Invalid("bad lock part in catalog".into());
+        Ok(match p.kind {
+            lock_part::AUDIENCE => KeyRef::Audience(AudienceId(p.id.as_slice().try_into().map_err(|_| bad())?)),
+            lock_part::PAIR => KeyRef::Reader(Identity(p.id.as_slice().try_into().map_err(|_| bad())?)),
+            lock_part::MATCHED => KeyRef::Matched(Identity(p.id.as_slice().try_into().map_err(|_| bad())?)),
+            lock_part::GROUP => KeyRef::Group(p.id.as_slice().try_into().map_err(|_| bad())?),
+            _ => return Err(bad()),
+        })
+    }
+}
+
+/// A reader to grant to: a Veil (identity checked from its key record, see
+/// [`crate::reader::fetch_reader_key`]) or a bare ML-KEM-1024 key.
+#[derive(Clone, Debug)]
+pub struct ReaderKey {
+    /// The reader's root identity, or the hash of the bare key.
+    pub id: ReaderId,
+    pub encryption_key: EncryptionKey,
+    pub bare: bool,
+}
+
+impl ReaderKey {
+    pub fn bare(encryption_key: EncryptionKey) -> Self {
+        ReaderKey { id: reader_id_of_bare_key(&encryption_key.0), encryption_key, bare: true }
+    }
+}
+
+/// Where the keyring is kept.
+pub enum KeyringStore {
+    /// In the `<ns>.keyring` record of this Veil, sealed under a key derived
+    /// from the recovery passphrase. Rewritten on every commit.
+    InVeil { key: Zeroizing<[u8; 32]>, kdf: KdfParams },
+    /// Somewhere else (an operating-system keystore, a file): the caller
+    /// saves [`Owner::keyring`] after each commit.
+    Elsewhere,
+}
+
+impl KeyringStore {
+    pub fn from_passphrase(passphrase: &[u8], kdf: KdfParams) -> Result<Self> {
+        Ok(KeyringStore::InVeil { key: kdf.derive(passphrase)?, kdf })
+    }
+
+    /// The store of an existing Veil: the passphrase with the Argon2id
+    /// parameters its keyring record carries.
+    pub fn from_repo(repo: &impl Repo, passphrase: &[u8]) -> Result<Self> {
+        let v = repo
+            .get_record(&repo.did(), &nsid::keyring(), nsid::SELF)?
+            .ok_or_else(|| ClientError::NotFound("keyring record".into()))?;
+        let Record::Keyring(rec) = Record::from_json(&nsid::keyring(), &v)? else { unreachable!() };
+        Self::from_passphrase(passphrase, rec.kdf)
+    }
+}
+
+/// What a restore found, for the holder to confirm.
+#[derive(Clone, Debug)]
+pub struct AudienceSummary {
+    pub id: AudienceId,
+    pub kind: u8,
+    pub label: String,
+    pub members: Vec<ReaderId>,
+}
+
+type Key = [u8; 32];
+/// Content and blobs of a sealed record, read before its keys change.
+type Opened = (Zeroizing<Vec<u8>>, Vec<Zeroizing<Vec<u8>>>);
+
+pub struct Owner<R: Repo, G: Rng> {
+    repo: R,
+    rng: G,
+    keyring: Keyring,
+    sk: SigningKey,
+    dk: DecryptionKey,
+    key_record: KeyRecord,
+    committed: Index,
+    has_head: bool,
+    commit_cid: Option<String>,
+    pending: BTreeMap<(String, String), Option<Record>>,
+    store: KeyringStore,
+}
+
+const CHUNK_WRITES: usize = 180;
+const CHUNK_JSON: usize = 600_000;
+/// Room left in every write for the head (about 13 KB as JSON) and framing.
+const CHUNK_JSON_HEADROOM: usize = 50_000;
+mod veil_client_limits {
+    pub const MAX_JSON: usize = crate::host::MAX_JSON_BODY;
+}
+
+impl<R: Repo, G: Rng> Owner<R, G> {
+    // ---------------------------------------------------------------- setup
+
+    /// Creates a new Veil in an empty repository.
+    pub fn create(repo: R, mut rng: G, store: KeyringStore) -> Result<Self> {
+        let sk = SigningKey::generate(&mut rng);
+        let dk = DecryptionKey::generate(&mut rng);
+        let key_record = KeyRecord::create(&sk, dk.encryption_key(), 0, vec![], &mut rng);
+        let mut keyring = Keyring::new();
+        keyring.own = Some(OwnKeys {
+            signing_seed: Bytes(*sk.seed()),
+            decryption_seed: dk.seed().to_vec(),
+            pair_root: Bytes(rng.array()),
+            key_seq: 0,
+            head_counter: 0,
+            locator: repo.did(),
+            retired_decryption_seeds: vec![],
+        });
+        let commit_cid = repo.latest_commit()?;
+        let mut o = Owner {
+            repo,
+            rng,
+            keyring,
+            sk,
+            dk,
+            key_record: key_record.clone(),
+            committed: Index::default(),
+            has_head: false,
+            commit_cid,
+            pending: BTreeMap::new(),
+            store,
+        };
+        o.stage(Record::Key(key_record), nsid::SELF);
+        o.commit()?;
+        Ok(o)
+    }
+
+    /// Opens an existing Veil with a keyring this device already holds. If the
+    /// stored keyring in the Veil is newer (another device wrote), it is
+    /// adopted; a stored copy with a lower counter never replaces this one.
+    pub fn load(repo: R, rng: G, keyring: Keyring, store: KeyringStore) -> Result<Self> {
+        let mut o = Self::from_keyring(repo, rng, keyring, store)?;
+        let head = o.load_head()?;
+        let own_counter = o.own().head_counter;
+        if head.counter < own_counter {
+            return Err(veil_core::Error::Rollback { got: head.counter, seen: own_counter }.into());
+        }
+        if head.counter > own_counter {
+            if let KeyringStore::InVeil { key, .. } = &o.store {
+                if let Some(Record::Keyring(kr)) = o.fetch_own(&nsid::keyring(), nsid::SELF).ok() {
+                    let stored = kr.open(key, &o.root())?;
+                    if stored.counter > o.keyring.counter {
+                        let store = std::mem::replace(&mut o.store, KeyringStore::Elsewhere);
+                        return Self::load(o.repo, o.rng, stored, store);
+                    }
+                }
+            }
+            o.keyring.own.as_mut().unwrap().head_counter = head.counter;
+        }
+        Ok(o)
+    }
+
+    /// Restores from nothing but the repository and the recovery passphrase.
+    ///
+    /// A restoring device cannot tell a current keyring from an old one, so
+    /// the caller must show the holder each audience's member list (an old
+    /// copy may still list a removed reader) and then call
+    /// [`Owner::finish_restore`], which replaces every audience key.
+    pub fn restore(repo: R, rng: G, identity: &Identity, passphrase: &[u8]) -> Result<(Self, Vec<AudienceSummary>)> {
+        let did = repo.did();
+        let kv = repo.get_record(&did, &nsid::key(), nsid::SELF)?.ok_or_else(|| ClientError::NotFound("key record".into()))?;
+        let Record::Key(kr) = Record::from_json(&nsid::key(), &kv)? else { unreachable!() };
+        let verified = kr.verify_against(identity)?;
+        let v = repo.get_record(&did, &nsid::keyring(), nsid::SELF)?.ok_or_else(|| ClientError::NotFound("keyring record".into()))?;
+        let Record::Keyring(rec) = Record::from_json(&nsid::keyring(), &v)? else { unreachable!() };
+        let key = rec.kdf.derive(passphrase)?;
+        let keyring = rec.open(&key, &verified.root)?;
+        let store = KeyringStore::InVeil { key, kdf: rec.kdf.clone() };
+        let mut o = Self::from_keyring(repo, rng, keyring, store)?;
+        let head = o.load_head()?;
+        o.keyring.own.as_mut().unwrap().head_counter = o.own().head_counter.max(head.counter);
+        let summary = o.audiences();
+        Ok((o, summary))
+    }
+
+    /// Sets each audience's confirmed members, then replaces every audience
+    /// key, re-seals the records they lock and rewrites every delivery.
+    pub fn finish_restore(&mut self, confirmed: &[(AudienceId, Vec<ReaderId>)]) -> Result<()> {
+        for (id, members) in confirmed {
+            let a = self.audience_mut(*id)?;
+            a.members = members.iter().map(|m| Bytes(m.0)).collect();
+        }
+        let ids: Vec<AudienceId> = self.keyring.audiences.iter().map(|a| AudienceId(a.id.0)).collect();
+        self.reseal_where(
+            |p| p.kind == lock_part::AUDIENCE,
+            |o| {
+                for id in &ids {
+                    let k = o.rng.array();
+                    o.audience_mut(*id).unwrap().key = Bytes(k);
+                }
+                Ok(())
+            },
+        )?;
+        self.write_all_deliveries()?;
+        self.commit()
+    }
+
+    fn from_keyring(repo: R, rng: G, keyring: Keyring, store: KeyringStore) -> Result<Self> {
+        let own = keyring.own.clone().ok_or_else(|| ClientError::Invalid("keyring holds no own keys".into()))?;
+        let sk = SigningKey::from_seed(own.signing_seed.0);
+        let dk = DecryptionKey::from_seed(
+            own.decryption_seed.as_slice().try_into().map_err(|_| ClientError::Invalid("decryption seed".into()))?,
+        );
+        let did = repo.did();
+        let kv = repo.get_record(&did, &nsid::key(), nsid::SELF)?.ok_or_else(|| ClientError::NotFound("key record".into()))?;
+        let Record::Key(key_record) = Record::from_json(&nsid::key(), &kv)? else { unreachable!() };
+        key_record.verify_against(&sk.identity())?;
+        if key_record.encryption_key != dk.encryption_key().0 {
+            return Err(ClientError::Invalid("key record's encryption key is not the keyring's".into()));
+        }
+        let commit_cid = repo.latest_commit()?;
+        Ok(Owner {
+            repo,
+            rng,
+            keyring,
+            sk,
+            dk,
+            key_record,
+            committed: Index::default(),
+            has_head: false,
+            commit_cid,
+            pending: BTreeMap::new(),
+            store,
+        })
+    }
+
+    fn load_head(&mut self) -> Result<Head> {
+        let did = self.repo.did();
+        let hv = self.repo.get_record(&did, &nsid::head(), nsid::SELF)?.ok_or_else(|| ClientError::NotFound("head".into()))?;
+        let Record::Head(head) = Record::from_json(&nsid::head(), &hv)? else { unreachable!() };
+        head.verify(self.sk.verification_key(), 0)?;
+        let blob = head.index_blob.as_ref().ok_or_else(|| ClientError::Invalid("head has no index".into()))?;
+        self.committed = head.check_index(&self.repo.get_blob(&did, &blob.cid)?)?;
+        self.has_head = true;
+        Ok(head)
+    }
+
+    // ------------------------------------------------------------ accessors
+
+    fn own(&self) -> &OwnKeys {
+        self.keyring.own.as_ref().expect("owner keyring has own keys")
+    }
+
+    /// The identity readers pin: the hash of the current signing key.
+    pub fn identity(&self) -> Identity {
+        self.sk.identity()
+    }
+
+    /// The identity derivations bind (see `KeyRecord::root_identity`).
+    pub fn root(&self) -> Identity {
+        self.key_record.root_identity()
+    }
+
+    pub fn address(&self) -> Address {
+        Address::new(self.identity(), Some(self.repo.did()))
+    }
+
+    pub fn keyring(&self) -> &Keyring {
+        &self.keyring
+    }
+
+    /// This holder as a reader of other Veils.
+    pub fn me(&self) -> crate::reader::Me {
+        let mut keys = vec![self.dk.clone()];
+        for s in &self.own().retired_decryption_seeds {
+            keys.push(DecryptionKey::from_seed(s.0));
+        }
+        crate::reader::Me { id: self.root(), keys }
+    }
+
+    /// Split borrow for readers: the keyring and this holder's reader keys.
+    pub fn reader_parts(&mut self) -> (&mut Keyring, crate::reader::Me) {
+        let me = self.me();
+        (&mut self.keyring, me)
+    }
+
+    pub fn repo(&self) -> &R {
+        &self.repo
+    }
+
+    pub fn index(&self) -> &Index {
+        &self.committed
+    }
+
+    pub fn audiences(&self) -> Vec<AudienceSummary> {
+        self.keyring
+            .audiences
+            .iter()
+            .map(|a| AudienceSummary {
+                id: AudienceId(a.id.0),
+                kind: a.kind,
+                label: a.label.clone(),
+                members: a.members.iter().map(|m| Identity(m.0)).collect(),
+            })
+            .collect()
+    }
+
+    fn audience_mut(&mut self, id: AudienceId) -> Result<&mut Audience> {
+        self.keyring.audiences.iter_mut().find(|a| a.id.0 == id.0).ok_or_else(|| ClientError::NotFound("audience".into()))
+    }
+
+    fn audience(&self, id: AudienceId) -> Result<&Audience> {
+        self.keyring.audiences.iter().find(|a| a.id.0 == id.0).ok_or_else(|| ClientError::NotFound("audience".into()))
+    }
+
+    fn reader_state(&self, id: &ReaderId) -> Option<&ReaderState> {
+        self.keyring.readers.iter().find(|r| r.id.0 == id.0)
+    }
+
+    fn reader_state_mut(&mut self, id: &ReaderId) -> Option<&mut ReaderState> {
+        self.keyring.readers.iter_mut().find(|r| r.id.0 == id.0)
+    }
+
+    // ------------------------------------------------------------- staging
+
+    fn stage(&mut self, record: Record, rkey: &str) {
+        self.pending.insert((record.collection(), rkey.to_string()), Some(record));
+    }
+
+    fn stage_delete(&mut self, collection: &str, rkey: &str) {
+        let k = (collection.to_string(), rkey.to_string());
+        if self.committed.get(collection, rkey).is_some() {
+            self.pending.insert(k, None);
+        } else {
+            self.pending.remove(&k);
+        }
+    }
+
+    fn exists(&self, collection: &str, rkey: &str) -> bool {
+        match self.pending.get(&(collection.to_string(), rkey.to_string())) {
+            Some(Some(_)) => true,
+            Some(None) => false,
+            None => self.committed.get(collection, rkey).is_some(),
+        }
+    }
+
+    /// One of this Veil's own records, checked against the committed index.
+    fn fetch_own(&self, collection: &str, rkey: &str) -> Result<Record> {
+        if let Some(Some(r)) = self.pending.get(&(collection.to_string(), rkey.to_string())) {
+            return Ok(r.clone());
+        }
+        let v = self
+            .repo
+            .get_record(&self.repo.did(), collection, rkey)?
+            .ok_or_else(|| ClientError::NotFound(format!("{collection}/{rkey}")))?;
+        let r = Record::from_json(collection, &v)?;
+        if self.committed.get(collection, rkey) != Some(&r.hash()) {
+            return Err(veil_core::Error::NotInIndex(format!("{collection}/{rkey}")).into());
+        }
+        Ok(r)
+    }
+
+    /// Writes everything staged. See the module documentation.
+    pub fn commit(&mut self) -> Result<()> {
+        let changes: Vec<_> = std::mem::take(&mut self.pending).into_iter().collect();
+        let persist_keyring = matches!(self.store, KeyringStore::InVeil { .. });
+        if changes.is_empty() && !persist_keyring && self.has_head {
+            return Ok(());
+        }
+        // Split into chunks that fit one repository write.
+        let mut chunks: Vec<Vec<((String, String), Option<Record>)>> = vec![vec![]];
+        let mut json = 0usize;
+        for c in changes {
+            let size = c.1.as_ref().map(|r| serde_json::to_vec(&r.to_json()).unwrap().len()).unwrap_or(100);
+            let cur = chunks.last().unwrap();
+            if !cur.is_empty() && (cur.len() >= CHUNK_WRITES || json + size > CHUNK_JSON) {
+                chunks.push(vec![]);
+                json = 0;
+            }
+            json += size;
+            chunks.last_mut().unwrap().push(c);
+        }
+        if persist_keyring {
+            // The keyring travels with the last chunk unless it would not fit.
+            let cbor = self.keyring.to_cbor().len();
+            let keyring_json = (cbor + 4 + 16).div_ceil(1 << 16) * (1 << 16) * 4 / 3 + 1024;
+            if keyring_json > veil_client_limits::MAX_JSON - CHUNK_JSON_HEADROOM {
+                return Err(ClientError::Invalid(format!(
+                    "keyring too large for one record ({keyring_json} bytes as JSON); keep it elsewhere"
+                )));
+            }
+            if !chunks.last().unwrap().is_empty() && json + keyring_json > veil_client_limits::MAX_JSON - CHUNK_JSON_HEADROOM {
+                chunks.push(vec![]);
+            }
+        }
+        let n = chunks.len();
+        let mut chunks = chunks.into_iter().enumerate().peekable();
+        while let Some((i, chunk)) = chunks.next() {
+            let last = i + 1 == n;
+            if let Err(e) = self.commit_chunk(&chunk, last && persist_keyring) {
+                // Put back what was not written.
+                for (k, v) in chunk.into_iter().chain(chunks.flat_map(|(_, c)| c)) {
+                    self.pending.entry(k).or_insert(v);
+                }
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_chunk(&mut self, chunk: &[((String, String), Option<Record>)], with_keyring: bool) -> Result<()> {
+        let mut idx = self.committed.clone();
+        let mut writes = Vec::new();
+        for ((c, r), rec) in chunk {
+            match rec {
+                Some(rec) => {
+                    let value = rec.to_json();
+                    let w = if idx.get(c, r).is_some() {
+                        Write::Update { collection: c.clone(), rkey: r.clone(), value }
+                    } else {
+                        Write::Create { collection: c.clone(), rkey: r.clone(), value }
+                    };
+                    idx.put(c, r, rec.hash());
+                    writes.push(w);
+                }
+                None => {
+                    if idx.get(c, r).is_some() {
+                        idx.remove(c, r);
+                        writes.push(Write::Delete { collection: c.clone(), rkey: r.clone() });
+                    }
+                }
+            }
+        }
+        let saved = (self.keyring.counter, self.own().head_counter);
+        let counter = saved.1 + 1;
+        self.keyring.own.as_mut().unwrap().head_counter = counter;
+        let result = (|| {
+            if with_keyring {
+                self.keyring.counter += 1;
+                let KeyringStore::InVeil { key, kdf } = &self.store else { unreachable!() };
+                let rec = Record::Keyring(KeyringRecord::seal(&self.keyring, key, kdf.clone(), &self.root(), &mut self.rng)?);
+                let (c, r) = (nsid::keyring(), nsid::SELF.to_string());
+                let value = rec.to_json();
+                writes.push(if idx.get(&c, &r).is_some() {
+                    Write::Update { collection: c.clone(), rkey: r.clone(), value }
+                } else {
+                    Write::Create { collection: c.clone(), rkey: r.clone(), value }
+                });
+                idx.put(&c, &r, rec.hash());
+            }
+            let blob = self.repo.upload_blob(&idx.to_bytes())?;
+            let head = Record::Head(Head::create(&self.sk, counter, &self.repo.did(), &idx, Some(blob), &mut self.rng));
+            let value = head.to_json();
+            let (c, r) = (nsid::head(), nsid::SELF.to_string());
+            writes.push(if self.has_head {
+                Write::Update { collection: c, rkey: r, value }
+            } else {
+                Write::Create { collection: c, rkey: r, value }
+            });
+            self.repo.apply_writes(&writes, self.commit_cid.as_deref())
+        })();
+        if let Err(e) = result {
+            self.keyring.counter = saved.0;
+            self.keyring.own.as_mut().unwrap().head_counter = saved.1;
+            return Err(e);
+        }
+        self.committed = idx;
+        self.has_head = true;
+        self.commit_cid = self.repo.latest_commit()?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ audiences
+
+    /// A new audience (circle, app audience…) with a fresh key and no members.
+    /// Written with the keyring at the next commit; no public record changes.
+    pub fn create_audience(&mut self, kind: u8, label: &str) -> AudienceId {
+        let id = AudienceId(self.rng.array());
+        let key = self.rng.array();
+        self.keyring.audiences.push(Audience { id: Bytes(id.0), kind, label: label.to_string(), key: Bytes(key), members: vec![] });
+        id
+    }
+
+    /// Imports an audience key that someone else controls, such as an app's
+    /// members key, so this Veil can seal records under it.
+    pub fn import_audience(&mut self, kind: u8, label: &str, key: [u8; 32]) -> AudienceId {
+        let id = AudienceId(self.rng.array());
+        self.keyring.audiences.push(Audience { id: Bytes(id.0), kind, label: label.to_string(), key: Bytes(key), members: vec![] });
+        id
+    }
+
+    pub fn add_group_key(&mut self, group: [u8; 16], key: [u8; 32]) {
+        self.keyring.groups.retain(|g| g.group.0 != group);
+        self.keyring.groups.push(veil_core::keyring::GroupKey { group: Bytes(group), key: Bytes(key) });
+    }
+
+    // -------------------------------------------------------------- readers
+
+    fn pair_key(&self, reader: &ReaderId, epoch: u32) -> Zeroizing<Key> {
+        granted_pair_key(SUITE_1, &self.own().pair_root.0, &self.root(), reader, epoch)
+    }
+
+    /// Writes a grant for a reader if they have none, and their delivery
+    /// record. The reader does nothing and need not be online.
+    pub fn add_reader(&mut self, reader: &ReaderKey) -> Result<()> {
+        let epoch = match self.reader_state(&reader.id) {
+            Some(s) if s.grant_page.is_some() => return Ok(()),
+            Some(s) => s.epoch,
+            None => 0,
+        };
+        let pk = self.pair_key(&reader.id, epoch);
+        let entry = seal_entry(SUITE_1, &reader.encryption_key, &self.root(), &reader.id, &pk)?;
+        // A page with a free slot, or a new page.
+        let pages: Vec<String> = {
+            let coll = nsid::grant();
+            let mut p: Vec<String> = self.committed.rkeys(&coll).map(String::from).collect();
+            for (c, r) in self.pending.keys() {
+                if *c == coll && !p.contains(r) {
+                    p.push(r.clone());
+                }
+            }
+            p.retain(|r| self.exists(&coll, r));
+            p
+        };
+        let used = |page: &str, s: &Self| -> Vec<u32> {
+            s.keyring.readers.iter().filter(|r| r.grant_page.as_deref() == Some(page)).filter_map(|r| r.grant_slot).collect()
+        };
+        let (page_rkey, mut page) = match pages.iter().find(|p| used(p, self).len() < GRANT_ENTRIES_PER_PAGE) {
+            Some(p) => match self.fetch_own(&nsid::grant(), p)? {
+                Record::Grant(g) => (p.clone(), g),
+                _ => unreachable!(),
+            },
+            None => (random_rkey(&mut self.rng), GrantPage::random(SUITE_1, &mut self.rng)),
+        };
+        let taken = used(&page_rkey, self);
+        let free: Vec<u32> = (0..GRANT_ENTRIES_PER_PAGE as u32).filter(|s| !taken.contains(s)).collect();
+        let slot = free[(self.rng.array::<1>()[0] as usize) % free.len()];
+        page.set_entry(slot as usize, &entry);
+        self.stage(Record::Grant(page), &page_rkey);
+        let state = ReaderState {
+            id: Bytes(reader.id.0),
+            bare: reader.bare,
+            epoch,
+            grant_page: Some(page_rkey),
+            grant_slot: Some(slot),
+        };
+        match self.reader_state_mut(&reader.id) {
+            Some(s) => *s = state,
+            None => self.keyring.readers.push(state),
+        }
+        self.write_delivery(&reader.id)
+    }
+
+    /// Readers with a delivery: every granted reader, and every Veil this
+    /// holder matched with.
+    fn delivery_targets(&self) -> Vec<ReaderId> {
+        let mut v: Vec<ReaderId> =
+            self.keyring.readers.iter().filter(|r| r.grant_page.is_some()).map(|r| Identity(r.id.0)).collect();
+        for e in &self.keyring.veils {
+            if let Some(root) = matched_root(e) {
+                if !v.contains(&root) {
+                    v.push(root);
+                }
+            }
+        }
+        v
+    }
+
+    fn delivery_pair_keys(&self, reader: &ReaderId) -> Vec<Zeroizing<Key>> {
+        let mut out = Vec::new();
+        if let Some(s) = self.reader_state(reader) {
+            if s.grant_page.is_some() {
+                out.push(self.pair_key(reader, s.epoch));
+            }
+        }
+        for e in &self.keyring.veils {
+            if matched_root(e) == Some(*reader) {
+                out.push(Zeroizing::new(e.outgoing_matched.unwrap().0));
+            }
+        }
+        out
+    }
+
+    fn write_delivery(&mut self, reader: &ReaderId) -> Result<()> {
+        let keys: Vec<(u8, Key)> = self
+            .keyring
+            .audiences
+            .iter()
+            .filter(|a| a.members.iter().any(|m| m.0 == reader.0))
+            .map(|a| (a.kind, a.key.0))
+            .collect();
+        let d = Delivery { keys };
+        for pk in self.delivery_pair_keys(reader) {
+            let (rkey, rec) = d.seal(SUITE_1, &pk, &self.root(), &mut self.rng)?;
+            self.stage(Record::Delivery(rec), &rkey);
+        }
+        Ok(())
+    }
+
+    /// Rewrites every delivery record. Symmetric encryption only; rewriting
+    /// all of them hides which audience changed and how large it is.
+    fn write_all_deliveries(&mut self) -> Result<()> {
+        for r in self.delivery_targets() {
+            self.write_delivery(&r)?;
+        }
+        Ok(())
+    }
+
+    /// Admits a reader to an audience: their delivery record gains the key.
+    pub fn admit(&mut self, reader: &ReaderId, audience: AudienceId) -> Result<()> {
+        if !self.delivery_targets().contains(reader) {
+            return Err(ClientError::Invalid("reader has no grant or match; add them first".into()));
+        }
+        let a = self.audience_mut(audience)?;
+        if !a.members.iter().any(|m| m.0 == reader.0) {
+            a.members.push(Bytes(reader.0));
+        }
+        self.write_delivery(reader)
+    }
+
+    /// Removes a reader from an audience: a new audience key, every record it
+    /// locks re-sealed, every delivery rewritten. The reader keeps what they
+    /// already decrypted, and the old key still opens any old copy.
+    pub fn remove(&mut self, reader: &ReaderId, audience: AudienceId) -> Result<()> {
+        self.audience_mut(audience)?.members.retain(|m| m.0 != reader.0);
+        self.rekey_audiences(&[audience])?;
+        self.write_all_deliveries()
+    }
+
+    /// Replaces audience keys and re-seals what they lock.
+    pub fn rekey_audiences(&mut self, ids: &[AudienceId]) -> Result<()> {
+        let ids = ids.to_vec();
+        let parts: Vec<Vec<u8>> = ids.iter().map(|a| a.0.to_vec()).collect();
+        self.reseal_where(
+            move |p| p.kind == lock_part::AUDIENCE && parts.contains(&p.id),
+            move |o| {
+                for id in &ids {
+                    let k = o.rng.array();
+                    o.audience_mut(*id)?.key = Bytes(k);
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Revokes a reader entirely: raises their epoch, deletes their delivery,
+    /// overwrites their grant entry with random bytes, ends any match, and
+    /// replaces every audience key they held.
+    pub fn revoke(&mut self, reader: &ReaderId) -> Result<()> {
+        let held: Vec<AudienceId> = self
+            .keyring
+            .audiences
+            .iter()
+            .filter(|a| a.members.iter().any(|m| m.0 == reader.0))
+            .map(|a| AudienceId(a.id.0))
+            .collect();
+        for pk in self.delivery_pair_keys(reader) {
+            let rkey = Delivery::rkey(SUITE_1, &pk, &self.root());
+            self.stage_delete(&nsid::delivery(), &rkey);
+        }
+        let reader_part = reader.0.to_vec();
+        let held_parts: Vec<Vec<u8>> = held.iter().map(|a| a.0.to_vec()).collect();
+        let r = *reader;
+        self.reseal_where(
+            move |p| {
+                (p.kind == lock_part::AUDIENCE && held_parts.contains(&p.id))
+                    || ((p.kind == lock_part::PAIR || p.kind == lock_part::MATCHED) && p.id == reader_part)
+            },
+            move |o| {
+                if let Some((page, slot)) =
+                    o.reader_state(&r).and_then(|s| Some((s.grant_page.clone()?, s.grant_slot?)))
+                {
+                    if let Record::Grant(mut g) = o.fetch_own(&nsid::grant(), &page)? {
+                        g.clear_entry(slot as usize, &mut o.rng);
+                        o.stage(Record::Grant(g), &page);
+                    }
+                }
+                if let Some(s) = o.reader_state_mut(&r) {
+                    s.epoch += 1;
+                    s.grant_page = None;
+                    s.grant_slot = None;
+                }
+                for e in o.keyring.veils.iter_mut() {
+                    if matched_root(e) == Some(r) {
+                        e.outgoing_matched = None;
+                    }
+                }
+                for id in &held {
+                    let k = o.rng.array();
+                    let a = o.audience_mut(*id)?;
+                    a.members.retain(|m| m.0 != r.0);
+                    a.key = Bytes(k);
+                }
+                Ok(())
+            },
+        )?;
+        self.write_all_deliveries()
+    }
+
+    // ------------------------------------------------------------- matching
+
+    /// Imports the 32-byte key a matching protocol (such as Hershel) produced
+    /// on a mutual pick with another Veil. Two directional pair keys are
+    /// derived and stored in that Veil's keyring entry, marked as matched.
+    /// Nothing public is written.
+    pub fn import_match(&mut self, other: &Identity, other_root: &Identity, shared: &[u8; 32]) {
+        let me = self.root();
+        let incoming = matched_pair_key(SUITE_1, shared, other_root, &me);
+        let outgoing = matched_pair_key(SUITE_1, shared, &me, other_root);
+        let e = self.keyring.veil_mut(other);
+        if !e.pair_keys.iter().any(|p| p.key.0 == *incoming) {
+            e.pair_keys.push(PairKeyEntry { key: Bytes(*incoming), matched: true });
+        }
+        e.outgoing_matched = Some(Bytes(*outgoing));
+        e.matched_root = Some(Bytes(other_root.0));
+    }
+
+    // -------------------------------------------------------------- records
+
+    fn resolve(&self, r: &KeyRef) -> Result<Zeroizing<Key>> {
+        Ok(match r {
+            KeyRef::Audience(a) => Zeroizing::new(self.audience(*a)?.key.0),
+            KeyRef::Reader(id) => {
+                let s = self.reader_state(id).filter(|s| s.grant_page.is_some());
+                let s = s.ok_or_else(|| ClientError::Invalid("no current grant for that reader".into()))?;
+                self.pair_key(id, s.epoch)
+            }
+            KeyRef::Matched(root) => {
+                let e = self.keyring.veils.iter().find(|e| matched_root(e) == Some(*root));
+                Zeroizing::new(e.ok_or_else(|| ClientError::Invalid("no match with that Veil".into()))?.outgoing_matched.unwrap().0)
+            }
+            KeyRef::Group(g) => {
+                let k = self.keyring.groups.iter().find(|x| x.group.0 == *g);
+                Zeroizing::new(k.ok_or_else(|| ClientError::NotFound("group key".into()))?.key.0)
+            }
+        })
+    }
+
+    fn lock_for(&self, refs: &[KeyRef]) -> Result<Zeroizing<Key>> {
+        let keys = refs.iter().map(|r| self.resolve(r)).collect::<Result<Vec<_>>>()?;
+        let refs: Vec<&Key> = keys.iter().map(|k| &**k).collect();
+        Ok(lock(SUITE_1, &refs)?)
+    }
+
+    /// Publishes a sealed record under a lock of one to three keys. Returns its
+    /// record key.
+    pub fn publish(&mut self, lock: &[KeyRef], content: &[u8], blobs: &[&[u8]]) -> Result<String> {
+        let rkey = random_rkey(&mut self.rng);
+        self.write_sealed(&rkey, lock, content, blobs)?;
+        Ok(rkey)
+    }
+
+    /// Rewrites a sealed record in place, possibly under a different lock.
+    pub fn update(&mut self, rkey: &str, lock: &[KeyRef], content: &[u8], blobs: &[&[u8]]) -> Result<()> {
+        if !self.exists(&nsid::sealed(), rkey) {
+            return Err(ClientError::NotFound(rkey.to_string()));
+        }
+        self.write_sealed(rkey, lock, content, blobs)
+    }
+
+    pub fn delete(&mut self, rkey: &str) -> Result<()> {
+        self.stage_delete(&nsid::sealed(), rkey);
+        self.keyring.catalog.retain(|c| c.rkey != rkey);
+        Ok(())
+    }
+
+    fn write_sealed(&mut self, rkey: &str, refs: &[KeyRef], content: &[u8], blobs: &[&[u8]]) -> Result<()> {
+        let l = self.lock_for(refs)?;
+        let root = self.root();
+        let coll = nsid::sealed();
+        let pos = Position { suite: SUITE_1, author: &root, collection: &coll, rkey, part: Part::Record };
+        let sealed = seal_content(&l, &pos, content, &mut self.rng)?;
+        let mut refs_out = Vec::new();
+        for (i, b) in blobs.iter().enumerate() {
+            let (bytes, salt, commitment) = seal_blob(&l, &pos, i as u32, b, &mut self.rng)?;
+            let blob = self.repo.upload_blob(&bytes)?;
+            refs_out.push(SealedBlobRef { blob, salt, commitment });
+        }
+        self.stage(Record::Sealed(SealedRecord { suite: SUITE_1, sealed, blobs: refs_out }), rkey);
+        let parts: Vec<LockPart> = refs.iter().map(|r| r.to_part()).collect();
+        self.keyring.catalog.retain(|c| c.rkey != rkey);
+        self.keyring.catalog.push(CatalogEntry { rkey: rkey.to_string(), lock: parts });
+        Ok(())
+    }
+
+    /// Reads one of this holder's own sealed records: content and blobs.
+    pub fn read(&self, rkey: &str) -> Result<Opened> {
+        let entry = self.keyring.catalog.iter().find(|c| c.rkey == rkey).ok_or_else(|| ClientError::NotFound(rkey.into()))?;
+        let refs = entry.lock.iter().map(KeyRef::from_part).collect::<Result<Vec<_>>>()?;
+        let l = self.lock_for(&refs)?;
+        let Record::Sealed(rec) = self.fetch_own(&nsid::sealed(), rkey)? else { unreachable!() };
+        let root = self.root();
+        let coll = nsid::sealed();
+        let pos = Position { suite: rec.suite, author: &root, collection: &coll, rkey, part: Part::Record };
+        let content = open_content(&l, &pos, &rec.sealed)?;
+        let mut blobs = Vec::new();
+        for (i, b) in rec.blobs.iter().enumerate() {
+            let bytes = self.repo.get_blob(&self.repo.did(), &b.blob.cid)?;
+            blobs.push(open_blob(&l, &pos, i as u32, b, &bytes)?);
+        }
+        Ok((content, blobs))
+    }
+
+    pub fn catalog_lock(&self, rkey: &str) -> Option<Vec<KeyRef>> {
+        let e = self.keyring.catalog.iter().find(|c| c.rkey == rkey)?;
+        e.lock.iter().map(KeyRef::from_part).collect::<Result<Vec<_>>>().ok()
+    }
+
+    /// Reads every catalog record whose lock has a part matching `pred`,
+    /// applies `mutate` (which replaces keys), then seals each again under the
+    /// same key references, now resolving to the new keys.
+    fn reseal_where(
+        &mut self,
+        pred: impl Fn(&LockPart) -> bool,
+        mutate: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let affected: Vec<(String, Vec<KeyRef>)> = self
+            .keyring
+            .catalog
+            .iter()
+            .filter(|c| c.lock.iter().any(&pred))
+            .map(|c| Ok((c.rkey.clone(), c.lock.iter().map(KeyRef::from_part).collect::<Result<Vec<_>>>()?)))
+            .collect::<Result<_>>()?;
+        let mut opened = Vec::new();
+        for (rkey, refs) in &affected {
+            opened.push((rkey.clone(), refs.clone(), self.read(rkey)?));
+        }
+        mutate(self)?;
+        for (rkey, refs, (content, blobs)) in opened {
+            let blobs: Vec<&[u8]> = blobs.iter().map(|b| b.as_slice()).collect();
+            match refs.iter().map(|r| self.resolve(r)).collect::<Result<Vec<_>>>() {
+                Ok(_) => self.write_sealed(&rkey, &refs, &content, &blobs)?,
+                // A key in the lock no longer exists (an ended match, a
+                // revoked reader): the record cannot be sealed again as it
+                // was, so it is deleted.
+                Err(_) => self.delete(&rkey)?,
+            }
+        }
+        Ok(())
+    }
+
+    // ----------------------------------------------------------------- keys
+
+    /// Replaces the encryption key. The identity does not change. The old
+    /// decryption key is kept so grants already addressed to it still open.
+    pub fn rotate_encryption_key(&mut self) -> Result<()> {
+        let dk = DecryptionKey::generate(&mut self.rng);
+        let seq = self.key_record.seq + 1;
+        let rec = KeyRecord::create(&self.sk, dk.encryption_key(), seq, self.key_record.predecessors.clone(), &mut self.rng);
+        let own = self.keyring.own.as_mut().unwrap();
+        own.retired_decryption_seeds.push(Bytes(*self.dk.seed()));
+        own.decryption_seed = dk.seed().to_vec();
+        own.key_seq = seq;
+        self.dk = dk;
+        self.key_record = rec.clone();
+        self.stage(Record::Key(rec), nsid::SELF);
+        Ok(())
+    }
+
+    /// Replaces the signing key with a signed succession. Readers who pinned
+    /// the old identity follow the chain. Derivations bind the root identity,
+    /// so nothing else is rewritten.
+    pub fn succeed_signing_key(&mut self) -> Result<Identity> {
+        let new_sk = SigningKey::generate(&mut self.rng);
+        let rec = KeyRecord::succeed(&self.key_record, &self.sk, &new_sk, self.dk.encryption_key(), &mut self.rng)?;
+        let own = self.keyring.own.as_mut().unwrap();
+        own.signing_seed = Bytes(*new_sk.seed());
+        own.key_seq = 0;
+        self.sk = new_sk;
+        self.key_record = rec.clone();
+        self.stage(Record::Key(rec), nsid::SELF);
+        Ok(self.identity())
+    }
+
+    // ---------------------------------------------------------------- links
+
+    /// A public link: the other account points at this Veil's address, and
+    /// this Veil acknowledges the account in the clear.
+    pub fn link_public(&mut self, other: &impl Repo) -> Result<()> {
+        let pointer = Record::Link(LinkRecord::PublicPointer { veil: Address::new(self.identity(), Some(self.repo.did())).to_string() });
+        put_link(other, pointer)?;
+        let account = other.did();
+        self.stage(Record::Link(LinkRecord::Acknowledgement { account: account.clone() }), &ack_rkey(&account));
+        Ok(())
+    }
+
+    /// A private link: the other account holds only a hash of this Veil's
+    /// root identity and a random value; the acknowledgement is a sealed record
+    /// under an audience's lock, so only that audience learns the link.
+    pub fn link_private(&mut self, other: &impl Repo, audience: AudienceId) -> Result<String> {
+        let ack = PrivateAck::new(&other.did(), &mut self.rng);
+        put_link(other, Record::Link(LinkRecord::PrivatePointer { pointer: private_pointer(&self.root(), &ack.nonce) }))?;
+        self.publish(&[KeyRef::Audience(audience)], &ack.to_bytes(), &[])
+    }
+}
+
+fn matched_root(e: &veil_core::keyring::VeilEntry) -> Option<Identity> {
+    e.outgoing_matched.as_ref()?;
+    e.matched_root.map(|r| Identity(r.0))
+}
+
+/// The record key of a public acknowledgement: derived from the DID, so one
+/// account has at most one.
+pub fn ack_rkey(did: &str) -> String {
+    rkey_from_bytes(sha384(&[b"veil/link-ack-rkey/v1", did.as_bytes()])[..16].try_into().unwrap())
+}
+
+fn put_link(other: &impl Repo, rec: Record) -> Result<()> {
+    let c = nsid::link();
+    let w = if other.get_record(&other.did(), &c, nsid::SELF)?.is_some() {
+        Write::Update { collection: c, rkey: nsid::SELF.into(), value: rec.to_json() }
+    } else {
+        Write::Create { collection: c, rkey: nsid::SELF.into(), value: rec.to_json() }
+    };
+    other.apply_writes(&[w], None)
+}

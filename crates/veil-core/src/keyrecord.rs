@@ -33,6 +33,8 @@ pub struct KeyRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedKey {
     pub identity: Identity,
+    /// See [`KeyRecord::root_identity`].
+    pub root: Identity,
     pub verification_key: VerificationKey,
     pub encryption_key: EncryptionKey,
     pub seq: u64,
@@ -49,6 +51,16 @@ fn succession_message(suite: u8, next_vk: &[u8]) -> Vec<u8> {
 impl KeyRecord {
     pub fn identity(&self) -> Identity {
         Identity::of_verification_key(self.suite, &self.verification_key)
+    }
+
+    /// The first identity in the succession chain. Derivations and associated
+    /// data bind this, not the current identity, so a planned succession
+    /// changes signatures only and does not require rewriting the Veil.
+    pub fn root_identity(&self) -> Identity {
+        self.predecessors
+            .first()
+            .map(|p| Identity::of_verification_key(self.suite, &p.verification_key))
+            .unwrap_or_else(|| self.identity())
     }
 
     fn signed_bytes(&self) -> Vec<u8> {
@@ -123,6 +135,7 @@ impl KeyRecord {
         }
         Ok(VerifiedKey {
             identity: self.identity(),
+            root: self.root_identity(),
             verification_key: VerificationKey(self.verification_key.clone()),
             encryption_key: EncryptionKey(self.encryption_key.clone()),
             seq: self.seq,

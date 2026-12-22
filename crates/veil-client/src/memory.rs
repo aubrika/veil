@@ -1,0 +1,250 @@
+//! An in-memory host. It enforces the reference PDS's limits on a commit,
+//! applies writes atomically, deletes blobs no record references, and can be
+//! told to misbehave: withhold a record, serve an old snapshot, or alter a
+//! record. Veil's guarantees must hold against all three.
+
+use crate::host::{Host, Repo, Write, MAX_JSON_BODY, MAX_WRITES_PER_COMMIT};
+use crate::{ClientError, Result};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+use veil_core::sealed::BlobRef;
+
+#[derive(Clone, Default, Debug)]
+pub struct RepoState {
+    pub records: BTreeMap<(String, String), Value>,
+    pub blobs: HashMap<String, Vec<u8>>,
+    pub commit: u64,
+}
+
+#[derive(Default)]
+struct State {
+    repos: HashMap<String, RepoState>,
+    /// Records the host pretends not to have.
+    withheld: BTreeSet<(String, String, String)>,
+    /// If set for a DID, reads are served from this snapshot.
+    stale: HashMap<String, RepoState>,
+    /// Number of read requests served, by DID and collection.
+    reads: Vec<(String, String)>,
+}
+
+#[derive(Clone, Default)]
+pub struct MemoryHost {
+    state: Arc<Mutex<State>>,
+}
+
+pub fn blob_cid(bytes: &[u8]) -> String {
+    // CIDv1, raw codec (0x55), sha2-256 multihash, base32 multibase.
+    let mut raw = vec![0x01, 0x55, 0x12, 0x20];
+    raw.extend_from_slice(&Sha256::digest(bytes));
+    format!("b{}", data_encoding::BASE32_NOPAD.encode(&raw).to_ascii_lowercase())
+}
+
+fn referenced_blobs(v: &Value, out: &mut BTreeSet<String>) {
+    match v {
+        Value::Object(o) => {
+            if o.get("$type").and_then(|t| t.as_str()) == Some("blob") {
+                if let Some(c) = o.get("ref").and_then(|r| r.get("$link")).and_then(|l| l.as_str()) {
+                    out.insert(c.to_string());
+                }
+            }
+            o.values().for_each(|x| referenced_blobs(x, out));
+        }
+        Value::Array(a) => a.iter().for_each(|x| referenced_blobs(x, out)),
+        _ => {}
+    }
+}
+
+impl MemoryHost {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates an empty repository and returns write access to it.
+    pub fn create_repo(&self, did: &str) -> MemoryRepo {
+        self.state.lock().unwrap().repos.entry(did.to_string()).or_default();
+        MemoryRepo { host: self.clone(), did: did.to_string() }
+    }
+
+    pub fn repo(&self, did: &str) -> MemoryRepo {
+        MemoryRepo { host: self.clone(), did: did.to_string() }
+    }
+
+    pub fn snapshot(&self, did: &str) -> RepoState {
+        self.state.lock().unwrap().repos.get(did).cloned().unwrap_or_default()
+    }
+
+    /// Copies one repository's records and blobs into another DID: a mirror.
+    pub fn mirror(&self, from: &str, to: &str) {
+        let s = self.snapshot(from);
+        self.state.lock().unwrap().repos.insert(to.to_string(), s);
+    }
+
+    /// Hostile host: serve `snapshot` for reads of `did` until cleared.
+    pub fn serve_stale(&self, did: &str, snapshot: Option<RepoState>) {
+        let mut st = self.state.lock().unwrap();
+        match snapshot {
+            Some(s) => st.stale.insert(did.to_string(), s),
+            None => st.stale.remove(did),
+        };
+    }
+
+    /// Hostile host: pretend a record does not exist.
+    pub fn withhold(&self, did: &str, collection: &str, rkey: &str) {
+        self.state.lock().unwrap().withheld.insert((did.into(), collection.into(), rkey.into()));
+    }
+
+    /// Hostile host: change a stored record in place.
+    pub fn tamper(&self, did: &str, collection: &str, rkey: &str, f: impl FnOnce(&mut Value)) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(v) = st.repos.get_mut(did).and_then(|r| r.records.get_mut(&(collection.into(), rkey.into()))) {
+            f(v);
+        }
+    }
+
+    pub fn record_count(&self, did: &str, collection: &str) -> usize {
+        self.snapshot(did).records.keys().filter(|(c, _)| c == collection).count()
+    }
+
+    pub fn reads(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().reads.clone()
+    }
+
+    fn view<T>(&self, did: &str, f: impl FnOnce(&RepoState, &BTreeSet<(String, String, String)>) -> T) -> Result<T> {
+        let st = self.state.lock().unwrap();
+        let repo = st.stale.get(did).or_else(|| st.repos.get(did)).ok_or_else(|| ClientError::NotFound(did.to_string()))?;
+        Ok(f(repo, &st.withheld))
+    }
+}
+
+impl Host for MemoryHost {
+    fn get_record(&self, did: &str, collection: &str, rkey: &str) -> Result<Option<Value>> {
+        self.state.lock().unwrap().reads.push((did.into(), collection.into()));
+        self.view(did, |r, w| {
+            if w.contains(&(did.into(), collection.into(), rkey.into())) {
+                return None;
+            }
+            r.records.get(&(collection.into(), rkey.into())).cloned()
+        })
+    }
+
+    fn list_records(&self, did: &str, collection: &str) -> Result<Vec<(String, Value)>> {
+        self.state.lock().unwrap().reads.push((did.into(), collection.into()));
+        self.view(did, |r, w| {
+            r.records
+                .iter()
+                .filter(|((c, k), _)| c == collection && !w.contains(&(did.into(), c.clone(), k.clone())))
+                .map(|((_, k), v)| (k.clone(), v.clone()))
+                .collect()
+        })
+    }
+
+    fn get_blob(&self, did: &str, cid: &str) -> Result<Vec<u8>> {
+        self.view(did, |r, _| r.blobs.get(cid).cloned())?.ok_or_else(|| ClientError::NotFound(format!("blob {cid}")))
+    }
+}
+
+#[derive(Clone)]
+pub struct MemoryRepo {
+    host: MemoryHost,
+    did: String,
+}
+
+impl MemoryRepo {
+    pub fn host(&self) -> &MemoryHost {
+        &self.host
+    }
+}
+
+impl Host for MemoryRepo {
+    fn get_record(&self, did: &str, c: &str, r: &str) -> Result<Option<Value>> {
+        self.host.get_record(did, c, r)
+    }
+    fn list_records(&self, did: &str, c: &str) -> Result<Vec<(String, Value)>> {
+        self.host.list_records(did, c)
+    }
+    fn get_blob(&self, did: &str, cid: &str) -> Result<Vec<u8>> {
+        self.host.get_blob(did, cid)
+    }
+}
+
+impl Repo for MemoryRepo {
+    fn did(&self) -> String {
+        self.did.clone()
+    }
+
+    fn upload_blob(&self, bytes: &[u8]) -> Result<BlobRef> {
+        let cid = blob_cid(bytes);
+        let mut st = self.host.state.lock().unwrap();
+        st.repos.get_mut(&self.did).ok_or(ClientError::NotFound(self.did.clone()))?.blobs.insert(cid.clone(), bytes.to_vec());
+        Ok(BlobRef { cid, size: bytes.len() as u64 })
+    }
+
+    fn latest_commit(&self) -> Result<Option<String>> {
+        let st = self.host.state.lock().unwrap();
+        Ok(st.repos.get(&self.did).map(|r| format!("commit-{}", r.commit)))
+    }
+
+    fn apply_writes(&self, writes: &[Write], swap_commit: Option<&str>) -> Result<()> {
+        if writes.len() > MAX_WRITES_PER_COMMIT {
+            return Err(ClientError::Host("Too many writes. Max: 200".into()));
+        }
+        let body: Vec<Value> = writes
+            .iter()
+            .map(|w| match w {
+                Write::Create { value, .. } | Write::Update { value, .. } => value.clone(),
+                Write::Delete { .. } => Value::Null,
+            })
+            .collect();
+        let size = serde_json::to_vec(&body).unwrap().len();
+        if size > MAX_JSON_BODY {
+            return Err(ClientError::Host(format!("request entity too large: {size} bytes")));
+        }
+        let mut st = self.host.state.lock().unwrap();
+        let repo = st.repos.get_mut(&self.did).ok_or(ClientError::NotFound(self.did.clone()))?;
+        if let Some(s) = swap_commit {
+            if s != format!("commit-{}", repo.commit) {
+                return Err(ClientError::Conflict);
+            }
+        }
+        // Validate everything before changing anything: atomic.
+        let mut next = repo.records.clone();
+        for w in writes {
+            let k = (w.collection().to_string(), w.rkey().to_string());
+            match w {
+                Write::Create { value, .. } => {
+                    if next.insert(k.clone(), value.clone()).is_some() {
+                        return Err(ClientError::Host(format!("record already exists: {}/{}", k.0, k.1)));
+                    }
+                }
+                Write::Update { value, .. } => {
+                    next.insert(k, value.clone());
+                }
+                Write::Delete { .. } => {
+                    if next.remove(&k).is_none() {
+                        return Err(ClientError::Host(format!("could not find record: {}/{}", k.0, k.1)));
+                    }
+                }
+            }
+        }
+        let mut refs = BTreeSet::new();
+        next.values().for_each(|v| referenced_blobs(v, &mut refs));
+        for v in next.values() {
+            let mut r = BTreeSet::new();
+            referenced_blobs(v, &mut r);
+            if let Some(missing) = r.iter().find(|c| !repo.blobs.contains_key(*c)) {
+                return Err(ClientError::Host(format!("blob not found: {missing}")));
+            }
+        }
+        // Blobs referenced before but not after are deleted, as the PDS does.
+        let mut before = BTreeSet::new();
+        repo.records.values().for_each(|v| referenced_blobs(v, &mut before));
+        for gone in before.difference(&refs) {
+            repo.blobs.remove(gone);
+        }
+        repo.records = next;
+        repo.commit += 1;
+        Ok(())
+    }
+}
