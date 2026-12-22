@@ -9,28 +9,33 @@ use veil_core::keyring::{KdfParams, Keyring};
 use veil_core::keys::DecryptionKey;
 use veil_core::{nsid, Address, OsRng, TestRng};
 
-type V = Owner<MemoryRepo, OsRng>;
+type TestOwner = Owner<MemoryRepo, OsRng>;
 
+/// A keyring store with a fast, insecure KDF, so that tests run quickly.
 fn store() -> KeyringStore {
     KeyringStore::from_passphrase(b"pass", KdfParams::insecure_fast(&mut OsRng)).unwrap()
 }
 
-fn veil(host: &MemoryHost, did: &str) -> V {
+/// Creates a Veil in a new repository on `host`.
+fn veil(host: &MemoryHost, did: &str) -> TestOwner {
     Owner::create(host.create_repo(did), OsRng, store()).unwrap()
 }
 
-fn open(host: &MemoryHost, reader: &mut V, target: Target) -> Result<Opened> {
+/// Opens `target` as `reader`, with default options.
+fn open(host: &MemoryHost, reader: &mut TestOwner, target: Target) -> Result<Opened> {
     let (kr, me) = reader.reader_parts();
     open_veil(host, kr, &me, &target, &OpenOptions::default())
 }
 
+/// Returns the opened records' contents as strings, sorted.
 fn contents(o: &Opened) -> Vec<String> {
     let mut v: Vec<String> = o.records.iter().map(|r| String::from_utf8(r.content.to_vec()).unwrap()).collect();
     v.sort();
     v
 }
 
-fn grant(host: &MemoryHost, owner: &mut V, reader: &V) -> veil_core::ReaderId {
+/// Fetches `reader`'s key record and adds them as a reader of `owner`.
+fn grant(host: &MemoryHost, owner: &mut TestOwner, reader: &TestOwner) -> veil_core::ReaderId {
     let rk = fetch_reader_key(host, &reader.address()).unwrap();
     owner.add_reader(&rk).unwrap();
     rk.id
@@ -65,12 +70,13 @@ fn circles_two_key_locks_and_one_reader_records() {
     let oc = open(&host, &mut c, Target::Address(a.address())).unwrap();
     assert_eq!(contents(&oc), ["for friends", "friends at work"]);
 
-    // Dave has no grant: he sees nothing and learns only that.
+    // Dave has no grant, so he can open nothing. He can still count the
+    // sealed records.
     let od = open(&host, &mut d, Target::Address(a.address())).unwrap();
     assert!(!od.has_pair_key && od.records.is_empty());
     assert_eq!(od.sealed_total, 3);
 
-    // Every reader has one delivery; every delivery is the same size.
+    // Each reader with a grant has one delivery record, and Dave has none.
     assert_eq!(host.record_count("did:plc:alice", &nsid::delivery()), 2);
 }
 
@@ -94,7 +100,8 @@ fn removal_and_revocation() {
     assert_eq!(&ob.blob(&host, rec, 0).unwrap()[..], b"photo bytes");
     let old_blob = rec.blobs[0].blob.cid.clone();
 
-    // Remove Bob from the circle: re-sealed, Bob loses it, Carol keeps it.
+    // Remove Bob from the circle. The circle's records are sealed again, so
+    // Bob can no longer open them and Carol still can.
     let deliveries_before: Vec<_> = host.snapshot("did:plc:a").records.keys().filter(|k| k.0 == nsid::delivery()).cloned().collect();
     a.remove(&bid, circle).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"after", &[]).unwrap();
@@ -105,12 +112,13 @@ fn removal_and_revocation() {
     assert_eq!(contents(&oc), ["after", "before"]);
     let rec = oc.records.iter().find(|r| r.rkey == rk).unwrap();
     assert_eq!(&oc.blob(&host, rec, 0).unwrap()[..], b"photo bytes");
-    // The old blob was dereferenced and deleted by the host.
+    // Sealing the record again uploaded a new blob, and the host deleted the
+    // old one once no record referred to it.
     assert!(!host.snapshot("did:plc:a").blobs.contains_key(&old_blob));
-    // Every delivery record was rewritten, not only Bob's.
+    // The delivery records keep their record keys when they are rewritten.
     let snap = host.snapshot("did:plc:a");
     for k in &deliveries_before {
-        assert!(snap.records.contains_key(k), "same record keys, new contents");
+        assert!(snap.records.contains_key(k), "delivery record {k:?} is missing");
     }
 
     // Revoke Bob entirely.
@@ -120,10 +128,10 @@ fn removal_and_revocation() {
     assert!(!ob.has_pair_key);
     assert!(ob.records.is_empty());
     assert_eq!(host.record_count("did:plc:a", &nsid::delivery()), 1);
-    // Bob's one-reader record could not be sealed again and was deleted.
+    // Bob's one-reader record could not be sealed again, so it was deleted.
     let oc = open(&host, &mut c, Target::Address(a.address())).unwrap();
     assert_eq!(oc.sealed_total, 2);
-    // Re-granting uses a new epoch: a new pair key.
+    // Granting Bob again uses a new epoch, and so a new pair key.
     let before = b.keyring().veil(&a.identity()).map(|e| e.pair_keys.len());
     assert_eq!(before, Some(0));
     grant(&host, &mut a, &b);
@@ -151,7 +159,8 @@ fn matched_keys_and_requiring_a_match() {
     let host = MemoryHost::new();
     let mut a = veil(&host, "did:plc:a");
     let mut b = veil(&host, "did:plc:b");
-    let shared = [42u8; 32]; // what a matching protocol leaves both holding
+    // The secret a matching protocol would leave both sides holding.
+    let shared = [42u8; 32];
     a.import_match(&b.identity(), &b.root(), &shared);
     b.import_match(&a.identity(), &a.root(), &shared);
     let matches = a.import_audience(kind::APP, "matches", [9; 32]);
@@ -161,7 +170,7 @@ fn matched_keys_and_requiring_a_match() {
     a.publish(&[KeyRef::Audience(matches)], b"all matches", &[]).unwrap();
     a.publish(&[KeyRef::Audience(matches), KeyRef::Audience(circle)], b"matches in circle", &[]).unwrap();
     a.commit().unwrap();
-    // No grant was written: nothing public counts the match.
+    // Matching writes no grant record, so nothing public shows the match.
     assert_eq!(host.record_count("did:plc:a", &nsid::grant()), 0);
     let ob = open(&host, &mut b, Target::Address(a.address())).unwrap();
     assert_eq!(contents(&ob), ["all matches", "only if matched"]);
@@ -172,13 +181,15 @@ fn matched_keys_and_requiring_a_match() {
     a.commit().unwrap();
     let oc = open(&host, &mut c, Target::Address(a.address())).unwrap();
     assert_eq!(contents(&oc), ["all matches"]);
-    // The match is directional and symmetric: B can write for A too.
+    // Matched keys work in both directions: B can also write a record that
+    // only A can open.
     b.publish(&[KeyRef::Matched(a.root())], b"back to a", &[]).unwrap();
     b.commit().unwrap();
     let oa = open(&host, &mut a, Target::Address(b.address())).unwrap();
     assert_eq!(contents(&oa), ["back to a"]);
 
-    // A ends the match: the matched-only record and B's matched delivery go.
+    // When A ends the match, the matched-only record and B's matched delivery
+    // are deleted, so B can open nothing.
     a.end_match(&b.root()).unwrap();
     a.commit().unwrap();
     let ob = open(&host, &mut b, Target::Address(a.address())).unwrap();
@@ -201,7 +212,7 @@ fn hostile_host() {
     a.remove(&bid, circle).unwrap();
     a.commit().unwrap();
 
-    // Withholding is noticed.
+    // A withheld record is reported.
     let mut c = veil(&host, "did:plc:c");
     let cid = grant(&host, &mut a, &c);
     a.admit(&cid, circle).unwrap();
@@ -211,19 +222,21 @@ fn hostile_host() {
     assert_eq!(oc.withheld, vec![(nsid::sealed(), r1.clone())]);
     assert_eq!(contents(&oc), ["two"]);
 
-    // Tampering is noticed and the record is not used.
+    // An altered record is reported as not covered by the index, and is not
+    // opened.
     host.tamper("did:plc:a", &nsid::sealed(), &r2, |v| v["salt"] = veil_core::record::bytes(&[0; 32]));
     let oc = open(&host, &mut c, Target::Address(a.address())).unwrap();
     assert!(oc.uncovered.contains(&(nsid::sealed(), r2.clone())));
     assert!(oc.records.is_empty());
 
-    // Rollback to before Bob's removal: a reader who saw newer refuses it.
+    // Serve a copy from before Bob's removal. A reader who has seen a newer
+    // head refuses it.
     host.serve_stale("did:plc:a", Some(old));
     match open(&host, &mut c, Target::Address(a.address())) {
         Err(ClientError::Core(veil_core::Error::Rollback { .. })) => {}
         other => panic!("expected rollback, got {:?}", other.map(|o| o.counter)),
     }
-    // A first-time reader cannot tell (stated limit of the specification).
+    // A first-time reader cannot tell. The specification states this limit.
     let mut e = veil(&host, "did:plc:e");
     assert!(open(&host, &mut e, Target::Address(a.address())).is_ok());
     host.serve_stale("did:plc:a", None);
@@ -232,12 +245,11 @@ fn hostile_host() {
     let wrong = Address::new(a.identity(), Some("did:plc:b".into()));
     assert!(matches!(open(&host, &mut c, Target::Address(wrong)), Err(ClientError::WrongVeil)));
 
-    // A forged head (signed by someone else) is rejected.
-    let forged_by = veil(&host, "did:plc:mallory");
+    // A head signed by another Veil's key is rejected.
+    let _mallory = veil(&host, "did:plc:mallory");
     let fake_head = host.snapshot("did:plc:mallory").records[&(nsid::head(), "self".to_string())].clone();
     host.tamper("did:plc:a", &nsid::head(), "self", |v| *v = fake_head);
     assert!(open(&host, &mut c, Target::Address(a.address())).is_err());
-    let _ = forged_by;
 }
 
 #[test]
@@ -268,7 +280,8 @@ fn succession_and_key_rotation() {
     a.commit().unwrap();
     let old_id = a.identity();
     open(&host, &mut b, Target::Address(a.address())).unwrap();
-    // A snapshot from before the succession, for the conflict check below.
+    // Keep the old signing key, so that a thief can forge a second successor
+    // with it below.
     let thief_key = a.keyring().own.as_ref().unwrap().signing_seed.0;
 
     a.succeed_signing_key().unwrap();
@@ -369,11 +382,11 @@ fn concurrent_writers_conflict() {
     let mut a = veil(&host, "did:plc:a");
     let kr = a.keyring().clone();
     let mut a2 = Owner::load(host.repo("did:plc:a"), OsRng, kr, KeyringStore::Elsewhere).unwrap();
-    let c = a.create_audience(kind::CIRCLE, "x");
-    a.publish(&[KeyRef::Audience(c)], b"from device 1", &[]).unwrap();
+    let circle1 = a.create_audience(kind::CIRCLE, "x");
+    a.publish(&[KeyRef::Audience(circle1)], b"from device 1", &[]).unwrap();
     a.commit().unwrap();
-    let c2 = a2.create_audience(kind::CIRCLE, "y");
-    a2.publish(&[KeyRef::Audience(c2)], b"from device 2", &[]).unwrap();
+    let circle2 = a2.create_audience(kind::CIRCLE, "y");
+    a2.publish(&[KeyRef::Audience(circle2)], b"from device 2", &[]).unwrap();
     assert!(matches!(a2.commit(), Err(ClientError::Conflict)));
 }
 
@@ -392,14 +405,18 @@ fn many_readers_split_commits() {
     }
     a.publish(&[KeyRef::Audience(circle)], b"to 400", &[]).unwrap();
     a.commit().unwrap();
+    // 400 readers fill 25 grant pages of 16 entries each.
     assert_eq!(host.record_count("did:plc:a", &nsid::grant()), 25);
     assert_eq!(host.record_count("did:plc:a", &nsid::delivery()), 400);
-    a.remove(&readers[0].1, circle).unwrap();
+    let (_, removed) = &readers[0];
+    a.remove(removed, circle).unwrap();
     a.commit().unwrap();
-    for (i, want) in [(0usize, 0usize), (1, 1), (399, 1)] {
+    // The removed reader opens nothing, and the others still open the post.
+    for (reader, expected_records) in [(0, 0), (1, 1), (399, 1)] {
+        let (dk, _) = &readers[reader];
         let mut kr = Keyring::new();
-        let o = open_veil(&host, &mut kr, &Me::bare(readers[i].0.clone()), &Target::Address(a.address()), &OpenOptions::default()).unwrap();
-        assert_eq!(o.records.len(), want, "reader {i}");
+        let o = open_veil(&host, &mut kr, &Me::bare(dk.clone()), &Target::Address(a.address()), &OpenOptions::default()).unwrap();
+        assert_eq!(o.records.len(), expected_records, "reader {reader}");
     }
 }
 
@@ -431,7 +448,7 @@ fn links() {
     a.commit().unwrap();
     let (kr, me) = b.reader_parts();
     assert_eq!(check_link(&host, kr, &me, "did:plc:social", None).unwrap(), LinkStatus::Confirmed(a.address()));
-    // Someone points their account at A's Veil without A's acknowledgement.
+    // Another account points at A's Veil, and A has not acknowledged it.
     let liar = host.create_repo("did:plc:liar");
     let ptr = veil_core::record::Record::Link(veil_core::link::LinkRecord::PublicPointer { veil: a.address().to_string() });
     liar.apply_writes(&[veil_client::host::Write::Create { collection: nsid::link(), rkey: "self".into(), value: ptr.to_json() }], None).unwrap();
@@ -451,6 +468,7 @@ fn links() {
     assert_eq!(check_link(&host, kr, &me, "did:plc:other", Some(&a.address())).unwrap(), LinkStatus::Private);
 }
 
+/// Two Veils created from the same test RNG seed get the same identity.
 #[test]
 fn deterministic_rng_is_test_only_but_works() {
     let host = MemoryHost::new();
