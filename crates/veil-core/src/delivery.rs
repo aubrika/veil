@@ -10,7 +10,7 @@
 use crate::pair::{delivery_key, delivery_rkey};
 use crate::seal::{Part, Position, SealedBox};
 use crate::suite::SuiteId;
-use crate::{Error, Identity, Result, Rng};
+use crate::{Error, Identity, Namespace, Result, Rng};
 
 pub const DELIVERY_SLOTS: usize = 32;
 /// One slot: a kind byte, then a 32-byte key.
@@ -58,10 +58,12 @@ impl Delivery {
         delivery_rkey(suite, pair_key, owner)
     }
 
-    /// Seals this delivery for the reader who holds `pair_key`. Returns the
-    /// record key to write it at, and the record.
+    /// Seals this delivery for the reader who holds `pair_key`, to be written
+    /// to the delivery collection of namespace `ns`. Returns the record key
+    /// to write it at, and the record.
     pub fn seal(
         &self,
+        ns: &Namespace,
         suite: SuiteId,
         pair_key: &[u8; 32],
         owner: &Identity,
@@ -90,16 +92,23 @@ impl Delivery {
             }
         }
         let rkey = delivery_rkey(suite, pair_key, owner);
-        let coll = crate::nsid::delivery();
+        let coll = ns.delivery();
         let pos = Position { suite, author: owner, collection: &coll, rkey: &rkey, part: Part::Record };
         let key = delivery_key(suite, pair_key, owner);
         let sealed = SealedBox::seal(suite, &key, &pos.aad(), &pt, rng);
         Ok((rkey, DeliveryRecord { suite, sealed }))
     }
 
-    /// Opens a delivery record found at `rkey`.
-    pub fn open(rec: &DeliveryRecord, pair_key: &[u8; 32], owner: &Identity, rkey: &str) -> Result<Delivery> {
-        let coll = crate::nsid::delivery();
+    /// Opens a delivery record found at `rkey` in the delivery collection of
+    /// namespace `ns`.
+    pub fn open(
+        ns: &Namespace,
+        rec: &DeliveryRecord,
+        pair_key: &[u8; 32],
+        owner: &Identity,
+        rkey: &str,
+    ) -> Result<Delivery> {
+        let coll = ns.delivery();
         let pos = Position { suite: rec.suite, author: owner, collection: &coll, rkey, part: Part::Record };
         let pt = rec.sealed.open(rec.suite, &delivery_key(rec.suite, pair_key, owner), &pos.aad())?;
         if pt.len() != DELIVERY_PLAINTEXT_LEN || pt[0] != DELIVERY_VERSION {

@@ -23,7 +23,7 @@ use veil_core::seal::{Part, Position, SealedBox};
 use veil_core::sealed::{SealedRecord, open_content, open_slot, open_slotted, seal_content, seal_slotted};
 use veil_core::suite::SUITE_1;
 use veil_core::*;
-use veil_tests::TestRng;
+use veil_tests::{TestRng, ns, nsid};
 
 /// The locator used wherever a vector needs one.
 const LOCATOR: &str = "did:plc:ewvi7nxzyoun6zhxrhs64oiz";
@@ -162,7 +162,7 @@ fn generate() -> Value {
         .map(|(part, coll, plaintext)| {
             let key: [u8; 32] = rng.array();
             let salt: [u8; 32] = rng.array();
-            let collection = format!("{}.{coll}", nsid::NAMESPACE);
+            let collection = format!("{}.{coll}", ns());
             let pos = Position { suite: SUITE_1, author: &owner, collection: &collection, rkey: SEALED_RKEY, part };
             let sealed = SealedBox::seal_with_salt(SUITE_1, &key, &salt, &pos.aad(), &plaintext);
             json!({
@@ -228,13 +228,13 @@ fn generate() -> Value {
     tampered.seq = 4;
     let mut key_records = vec![
         json!({
-            "record": Record::Key(key_record.clone()).to_json(),
+            "record": Record::Key(key_record.clone()).to_json(&ns()),
             "pinned": h(&owner.0),
             "pinned_suite": 1,
             "expect": { "identity": h(&owner.0), "root": h(&owner.0), "successions": [] },
         }),
         json!({
-            "record": Record::Key(successor_record.clone()).to_json(),
+            "record": Record::Key(successor_record.clone()).to_json(&ns()),
             "pinned": h(&owner.0),
             "pinned_suite": 1,
             "expect": {
@@ -244,14 +244,14 @@ fn generate() -> Value {
             },
         }),
         json!({
-            "record": Record::Key(tampered).to_json(),
+            "record": Record::Key(tampered).to_json(&ns()),
             "pinned": h(&owner.0),
             "pinned_suite": 1,
             "expect": "fail",
             "note": "seq changed after signing",
         }),
         json!({
-            "record": Record::Key(key_record.clone()).to_json(),
+            "record": Record::Key(key_record.clone()).to_json(&ns()),
             "pinned": h(&reader.0),
             "pinned_suite": 1,
             "expect": "fail",
@@ -268,14 +268,14 @@ fn generate() -> Value {
     forged.counter = 10;
     let heads = vec![
         json!({
-            "record": Record::Head(head.clone()).to_json(),
+            "record": Record::Head(head.clone()).to_json(&ns()),
             "verification_key": h(&sk.verification_key().0),
             "index": h(&index.to_bytes()),
             "highest_seen": 9,
             "expect": "ok",
         }),
         json!({
-            "record": Record::Head(head.clone()).to_json(),
+            "record": Record::Head(head.clone()).to_json(&ns()),
             "verification_key": h(&sk.verification_key().0),
             "index": h(&index.to_bytes()),
             "highest_seen": 10,
@@ -283,7 +283,7 @@ fn generate() -> Value {
             "note": "rollback",
         }),
         json!({
-            "record": Record::Head(forged).to_json(),
+            "record": Record::Head(forged).to_json(&ns()),
             "verification_key": h(&sk.verification_key().0),
             "index": h(&index.to_bytes()),
             "highest_seen": 0,
@@ -305,11 +305,11 @@ fn generate() -> Value {
     let delivered = Delivery {
         keys: vec![KeyEntry { kind: kind::CIRCLE, key: keys[0] }, KeyEntry { kind: kind::APP, key: keys[1] }],
     };
-    let (delivery_record_rkey, delivery_record) = delivered.seal(SUITE_1, &pair_key, &owner, &mut rng).unwrap();
+    let (delivery_record_rkey, delivery_record) = delivered.seal(&ns(), SUITE_1, &pair_key, &owner, &mut rng).unwrap();
     let delivered_keys: Vec<Value> =
         delivered.keys.iter().map(|e| json!({ "kind": e.kind, "key": h(&e.key) })).collect();
     let delivery_open = vec![json!({
-        "record": Record::Delivery(delivery_record).to_json(),
+        "record": Record::Delivery(delivery_record).to_json(&ns()),
         "rkey": delivery_record_rkey,
         "pair_key": h(&*pair_key),
         "owner": h(&owner.0),
@@ -327,7 +327,7 @@ fn generate() -> Value {
         blobs: vec![],
     };
     let sealed_open = vec![json!({
-        "record": Record::Sealed(sealed.clone()).to_json(),
+        "record": Record::Sealed(sealed.clone()).to_json(&ns()),
         "rkey": SEALED_RKEY,
         "author": h(&owner.0),
         "lock": h(&*two_key_lock),
@@ -349,9 +349,9 @@ fn generate() -> Value {
     let kdf = KdfParams { mem_kib: 1024, iterations: 2, parallelism: 1, salt: rng.array() };
     let passphrase = "correct horse battery staple";
     let keyring_key = kdf.derive(passphrase.as_bytes()).unwrap();
-    let keyring_record = KeyringRecord::seal(&keyring, &keyring_key, kdf, &owner, &mut rng).unwrap();
+    let keyring_record = KeyringRecord::seal(&ns(), &keyring, &keyring_key, kdf, &owner, &mut rng).unwrap();
     let keyring_open = vec![json!({
-        "record": Record::Keyring(keyring_record).to_json(),
+        "record": Record::Keyring(keyring_record).to_json(&ns()),
         "passphrase": passphrase,
         "owner": h(&owner.0),
         "keyring_key": h(&*keyring_key),
@@ -376,9 +376,9 @@ fn generate() -> Value {
     .iter()
     .map(|(rec, rkey)| {
         json!({
-            "collection": rec.collection(),
+            "collection": rec.collection(&ns()),
             "rkey": rkey,
-            "record": rec.to_json(),
+            "record": rec.to_json(&ns()),
             "canonical": h(&rec.canonical()),
             "hash": h(&rec.hash(SUITE_1)),
         })
@@ -403,7 +403,7 @@ fn generate() -> Value {
         blobs: vec![],
     };
     let slotted_open = vec![json!({
-        "record": Record::Sealed(slotted).to_json(),
+        "record": Record::Sealed(slotted).to_json(&ns()),
         "rkey": SLOTTED_RKEY,
         "author": h(&owner.0),
         "lock": h(&*slotted_lock),
@@ -422,7 +422,7 @@ fn generate() -> Value {
 
     // Key records again: the suite of the pinned identity, the suite of each
     // key in the chain, and a chain whose first key signed nothing.
-    let mut other_suite_predecessor = Record::Key(successor_record.clone()).to_json();
+    let mut other_suite_predecessor = Record::Key(successor_record.clone()).to_json(&ns());
     other_suite_predecessor["predecessors"][0]["suite"] = json!(2);
     let usurper_sk = SigningKey::from_seed(rng.array());
     let unsigned_chain = KeyRecord::create(
@@ -435,7 +435,7 @@ fn generate() -> Value {
     );
     key_records.extend([
         json!({
-            "record": Record::Key(key_record.clone()).to_json(),
+            "record": Record::Key(key_record.clone()).to_json(&ns()),
             "pinned": h(&owner.0),
             "pinned_suite": 2,
             "expect": "fail",
@@ -449,7 +449,7 @@ fn generate() -> Value {
             "note": "a key in the chain relabelled as another suite",
         }),
         json!({
-            "record": Record::Key(unsigned_chain).to_json(),
+            "record": Record::Key(unsigned_chain).to_json(&ns()),
             "pinned": h(&usurper_sk.identity().0),
             "pinned_suite": 1,
             "expect": "fail",
@@ -495,7 +495,7 @@ fn generate() -> Value {
     json!({
         "description": "Veil suite 1 test vectors, generated by the reference implementation. All byte strings are hex; record bodies are atproto JSON.",
         "suite": SUITE_1.byte(),
-        "namespace": nsid::NAMESPACE,
+        "namespace": ns().as_str(),
         "identity": identity,
         "address": addresses,
         "kem": kem,
@@ -533,6 +533,8 @@ fn expect_fail(v: &Value) -> bool {
 fn check(v: &Value) -> Checker {
     let mut c = Checker { ok: 0, failed: vec![] };
     assert_eq!(v["suite"], 1);
+    // The checks below read collection names from the test helpers.
+    assert_eq!(v["namespace"], ns().as_str());
     for (i, t) in v["identity"].as_array().unwrap().iter().enumerate() {
         let sk = SigningKey::from_seed(arr(&t["signing_seed"]));
         c.check(format!("identity[{i}].vk"), sk.verification_key().0 == unh(&t["verification_key"]));
@@ -614,7 +616,7 @@ fn check(v: &Value) -> Checker {
         c.check(format!("grant[{i}]"), ok);
     }
     for (i, t) in v["key_record"].as_array().unwrap().iter().enumerate() {
-        let verified = match Record::from_json(&nsid::key(), &t["record"]) {
+        let verified = match Record::from_json(&ns(), &nsid::key(), &t["record"]) {
             // The pinned identity's suite, as a suite this build has. If it
             // has no such suite, no key in the record can be of it.
             Ok(Record::Key(k)) => SuiteId::new(t["pinned_suite"].as_u64().unwrap() as u8)
@@ -640,7 +642,7 @@ fn check(v: &Value) -> Checker {
     }
     for (i, t) in v["head"].as_array().unwrap().iter().enumerate() {
         let vk = VerificationKey::from_bytes(SUITE_1, &unh(&t["verification_key"])).unwrap();
-        let accepted = match Record::from_json(&nsid::head(), &t["record"]) {
+        let accepted = match Record::from_json(&ns(), &nsid::head(), &t["record"]) {
             Ok(Record::Head(head)) => {
                 head.verify(&vk, t["highest_seen"].as_u64().unwrap()).is_ok()
                     && head.check_index(&unh(&t["index"])).is_ok()
@@ -660,9 +662,10 @@ fn check(v: &Value) -> Checker {
     }
     for (i, t) in v["delivery_open"].as_array().unwrap().iter().enumerate() {
         let expected = t["keys"].as_array().unwrap();
-        let opened = match Record::from_json(&nsid::delivery(), &t["record"]) {
+        let opened = match Record::from_json(&ns(), &nsid::delivery(), &t["record"]) {
             Ok(Record::Delivery(record)) => {
-                Delivery::open(&record, &arr(&t["pair_key"]), &ident(&t["owner"]), t["rkey"].as_str().unwrap()).ok()
+                Delivery::open(&ns(), &record, &arr(&t["pair_key"]), &ident(&t["owner"]), t["rkey"].as_str().unwrap())
+                    .ok()
             }
             _ => None,
         };
@@ -684,7 +687,7 @@ fn check(v: &Value) -> Checker {
             rkey: t["rkey"].as_str().unwrap(),
             part: Part::Record,
         };
-        let ok = match Record::from_json(&coll, &t["record"]) {
+        let ok = match Record::from_json(&ns(), &coll, &t["record"]) {
             Ok(Record::Sealed(s)) => open_content(&arr(&t["lock"]), &pos, &s.sealed)
                 .map(|p| p.to_vec() == unh(&t["content"]))
                 .unwrap_or(false),
@@ -704,7 +707,7 @@ fn check(v: &Value) -> Checker {
         };
         let lock: [u8; 32] = arr(&t["lock"]);
         let listed = t["slots"].as_array().unwrap();
-        let ok = match Record::from_json(&coll, &t["record"]) {
+        let ok = match Record::from_json(&ns(), &coll, &t["record"]) {
             Ok(Record::Sealed(s)) => match open_slotted(&lock, &pos, &s.sealed) {
                 Ok(o) => {
                     let used = |index: usize| listed.iter().find(|l| l["index"].as_u64() == Some(index as u64));
@@ -734,11 +737,11 @@ fn check(v: &Value) -> Checker {
         c.check(format!("slotted_open[{i}]"), ok);
     }
     for (i, t) in v["keyring_open"].as_array().unwrap().iter().enumerate() {
-        let ok = match Record::from_json(&nsid::keyring(), &t["record"]) {
+        let ok = match Record::from_json(&ns(), &nsid::keyring(), &t["record"]) {
             Ok(Record::Keyring(k)) => {
                 let key = k.kdf.derive(t["passphrase"].as_str().unwrap().as_bytes()).unwrap();
                 key.to_vec() == unh(&t["keyring_key"])
-                    && k.open(&key, &ident(&t["owner"]))
+                    && k.open(&ns(), &key, &ident(&t["owner"]))
                         .map(|kr| kr.to_cbor().to_vec() == unh(&t["cbor"]))
                         .unwrap_or(false)
             }
@@ -748,11 +751,11 @@ fn check(v: &Value) -> Checker {
     }
     for (i, t) in v["records"].as_array().unwrap().iter().enumerate() {
         let coll = t["collection"].as_str().unwrap();
-        match Record::from_json(coll, &t["record"]) {
+        match Record::from_json(&ns(), coll, &t["record"]) {
             Ok(r) => {
                 c.check(format!("records[{i}].canonical"), r.canonical() == unh(&t["canonical"]));
                 c.check(format!("records[{i}].hash"), r.hash(SUITE_1).to_vec() == unh(&t["hash"]));
-                c.check(format!("records[{i}].json"), r.to_json() == t["record"]);
+                c.check(format!("records[{i}].json"), r.to_json(&ns()) == t["record"]);
             }
             Err(_) => c.check(format!("records[{i}].parse"), false),
         }

@@ -18,8 +18,9 @@ use veil_core::sealed::{
     Content, MAX_SLOTS, RECORD_SIZES, SLOT_SIZES, open_content, open_record, open_slot, open_slotted, seal_content,
     seal_slotted, slot_len,
 };
-use veil_core::{Error, Identity, OsRng, ReaderId, SUITE, nsid};
+use veil_core::{Error, Identity, OsRng, ReaderId, SUITE};
 use veil_tests::memory::{MemoryHost, MemoryRepo};
+use veil_tests::{ns, nsid};
 
 type TestOwner = Owner<MemoryRepo, OsRng>;
 
@@ -28,7 +29,7 @@ const SLOT_SIZE: usize = 256;
 /// Creates a Veil in a new repository on `host`, with its keyring in the Veil.
 fn veil(host: &MemoryHost, did: &str) -> TestOwner {
     let store = KeyringStore::from_passphrase(b"pass", KdfParams::insecure_fast(&mut OsRng)).unwrap();
-    Owner::create(host.create_repo(did), OsRng, store).unwrap()
+    Owner::create(&ns(), host.create_repo(did), OsRng, store).unwrap()
 }
 
 /// Opens the owner's Veil as `reader` and returns its one record.
@@ -86,7 +87,7 @@ fn profile() -> Profile {
     let members = owner.create_audience(kind::APP, "members");
     let circle = owner.create_audience(kind::CIRCLE, "circle");
     let mut grant = |reader: &TestOwner, audiences: &[AudienceId]| {
-        let key = fetch_reader_key(&host, &reader.address()).unwrap();
+        let key = fetch_reader_key(&host, &ns(), &reader.address()).unwrap();
         owner.add_reader(&key).unwrap();
         for audience in audiences {
             owner.admit(&key.id, *audience, Tie::Grant).unwrap();
@@ -178,7 +179,7 @@ fn a_record_with_slots_looks_like_any_other_from_outside() {
     let mut other_fields: Vec<&str> = other.as_object().unwrap().keys().map(String::as_str).collect();
     other_fields.sort();
     assert_eq!(fields, other_fields);
-    let Record::Sealed(sealed) = Record::from_json(&nsid::sealed(), &json).unwrap() else { unreachable!() };
+    let Record::Sealed(sealed) = Record::from_json(&ns(), &nsid::sealed(), &json).unwrap() else { unreachable!() };
     // Four slots of 256 bytes and the content fit the 4 KiB size.
     assert_eq!(sealed.sealed.ciphertext.len(), RECORD_SIZES[1]);
 }
@@ -186,7 +187,7 @@ fn a_record_with_slots_looks_like_any_other_from_outside() {
 /// The record's own lock, and its slots as stored, read straight from the host.
 fn stored(p: &Profile, owner: &TestOwner) -> (Vec<Vec<u8>>, Identity) {
     let json = p.host.get_record("did:plc:owner", &nsid::sealed(), &p.rkey).unwrap().unwrap();
-    let Record::Sealed(sealed) = Record::from_json(&nsid::sealed(), &json).unwrap() else { unreachable!() };
+    let Record::Sealed(sealed) = Record::from_json(&ns(), &nsid::sealed(), &json).unwrap() else { unreachable!() };
     let root = owner.root();
     let members_key = audience_key(owner, p.members);
     let outer = lock(SUITE, &[&members_key]).unwrap();
@@ -285,7 +286,8 @@ fn slots_come_through_a_restore() {
     let mut p = profile();
     let identity = p.owner.identity();
     let before = stored(&p, &p.owner).0;
-    let (mut restored, summary) = Owner::restore(p.host.repo("did:plc:owner"), OsRng, &identity, b"pass").unwrap();
+    let (mut restored, summary) =
+        Owner::restore(&ns(), p.host.repo("did:plc:owner"), OsRng, &identity, b"pass").unwrap();
     let confirmed: Vec<_> = summary.iter().map(|s| (s.id, s.members.clone())).collect();
     assert_eq!(restored.finish_restore(&confirmed).unwrap(), RestoreReport::default());
 
@@ -351,7 +353,7 @@ fn ending_a_match_closes_the_matches_slot_to_them() {
     let members = owner.create_audience(kind::APP, "members");
     let matches = owner.create_audience(kind::APP, "matches");
     for (other, shared) in [(&mut ex, [1u8; 32]), (&mut current, [2u8; 32])] {
-        let key = fetch_reader_key(&host, &other.address()).unwrap();
+        let key = fetch_reader_key(&host, &ns(), &other.address()).unwrap();
         owner.add_reader(&key).unwrap();
         owner.import_match(&other.identity(), &other.root(), &shared).unwrap();
         other.import_match(&owner.identity(), &owner.root(), &shared).unwrap();
@@ -382,7 +384,7 @@ fn ending_a_match_closes_the_matches_slot_to_them() {
 
     // The key they were given no longer fits the slot as it is stored.
     let json = host.get_record("did:plc:owner", &nsid::sealed(), &rkey).unwrap().unwrap();
-    let Record::Sealed(sealed) = Record::from_json(&nsid::sealed(), &json).unwrap() else { unreachable!() };
+    let Record::Sealed(sealed) = Record::from_json(&ns(), &nsid::sealed(), &json).unwrap() else { unreachable!() };
     let (root, collection) = (owner.root(), nsid::sealed());
     let position = Position { suite: SUITE, author: &root, collection: &collection, rkey: &rkey, part: Part::Record };
     let outer = lock(SUITE, &[&audience_key(&owner, members)]).unwrap();
@@ -494,8 +496,8 @@ fn rematch() -> Rematch {
     let friend = veil(&host, "did:plc:friend");
     let members = owner.create_audience(kind::APP, "members");
     let circle = owner.create_audience(kind::CIRCLE, "circle");
-    let friend_id = fetch_reader_key(&host, &friend.address()).unwrap().id;
-    owner.add_reader(&fetch_reader_key(&host, &friend.address()).unwrap()).unwrap();
+    let friend_id = fetch_reader_key(&host, &ns(), &friend.address()).unwrap().id;
+    owner.add_reader(&fetch_reader_key(&host, &ns(), &friend.address()).unwrap()).unwrap();
     owner.admit(&friend_id, members, Tie::Grant).unwrap();
     owner.admit(&friend_id, circle, Tie::Grant).unwrap();
     owner.import_match(&matched.identity(), &matched.root(), &[1; 32]).unwrap();
@@ -541,7 +543,7 @@ fn matching_again_seals_under_the_new_key() {
 
     // The slot is sealed under the new key, and no longer under the old one.
     let json = r.host.get_record("did:plc:owner", &nsid::sealed(), &r.rkey).unwrap().unwrap();
-    let Record::Sealed(sealed) = Record::from_json(&nsid::sealed(), &json).unwrap() else { unreachable!() };
+    let Record::Sealed(sealed) = Record::from_json(&ns(), &nsid::sealed(), &json).unwrap() else { unreachable!() };
     let (root, collection) = (r.owner.root(), nsid::sealed());
     let position = Position { suite: SUITE, author: &root, collection: &collection, rkey: &r.rkey, part: Part::Record };
     let outer = lock(SUITE, &[&audience_key(&r.owner, r.members)]).unwrap();

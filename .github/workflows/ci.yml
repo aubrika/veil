@@ -57,7 +57,7 @@ jobs:
       # One build that reads two suites.
       - run: cargo test -p veil-tests --locked --features swap-read --test swap
       # The second suite as the one the client writes: every flow, unchanged.
-      - run: cargo test -p veil-tests --locked --features swap --test swap --test flows --test review --test slots
+      - run: cargo test -p veil-tests --locked --features swap --test swap --test flows --test review --test slots --test namespace
       - run: cargo clippy -p veil-core -p veil-tests --all-targets --locked --features veil-tests/swap -- -D warnings
 
   conformance-ts:

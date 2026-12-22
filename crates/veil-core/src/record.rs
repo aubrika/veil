@@ -14,12 +14,11 @@ use crate::kdf::hash;
 use crate::keyrecord::{KeyRecord, Predecessor};
 use crate::keyring::{KdfParams, KeyringRecord};
 use crate::link::LinkRecord;
-use crate::nsid;
 use crate::seal::SealedBox;
 use crate::sealed::{BlobRef, SealedBlobRef, SealedRecord};
 use crate::suite::backends::password::ARGON2ID as KEYRING_KDF;
 use crate::suite::{HASH_LEN, SuiteId};
-use crate::{Error, Identity, Result};
+use crate::{Error, Identity, Namespace, Result};
 use data_encoding::BASE64_NOPAD;
 use serde_json::{Map, Value, json};
 
@@ -42,15 +41,16 @@ fn sealed_box_canonical(w: &mut Writer, b: &SealedBox) {
 }
 
 impl Record {
-    pub fn collection(&self) -> String {
+    /// The collection this kind of record lives in, in namespace `ns`.
+    pub fn collection(&self, ns: &Namespace) -> String {
         match self {
-            Record::Key(_) => nsid::key(),
-            Record::Head(_) => nsid::head(),
-            Record::Grant(_) => nsid::grant(),
-            Record::Delivery(_) => nsid::delivery(),
-            Record::Sealed(_) => nsid::sealed(),
-            Record::Keyring(_) => nsid::keyring(),
-            Record::Link(_) => nsid::link(),
+            Record::Key(_) => ns.key(),
+            Record::Head(_) => ns.head(),
+            Record::Grant(_) => ns.grant(),
+            Record::Delivery(_) => ns.delivery(),
+            Record::Sealed(_) => ns.sealed(),
+            Record::Keyring(_) => ns.keyring(),
+            Record::Link(_) => ns.link(),
         }
     }
 
@@ -105,8 +105,9 @@ impl Record {
         }
     }
 
-    /// The atproto JSON form, with `$type` set.
-    pub fn to_json(&self) -> Value {
+    /// The atproto JSON form, with `$type` set to the record's collection in
+    /// namespace `ns`.
+    pub fn to_json(&self, ns: &Namespace) -> Value {
         let mut m = match self {
             Record::Key(k) => json!({
                 "suite": k.suite.byte(),
@@ -170,20 +171,21 @@ impl Record {
                 LinkRecord::Acknowledgement { account } => json!({ "account": account }),
             },
         };
-        m["$type"] = Value::String(self.collection());
+        m["$type"] = Value::String(self.collection(ns));
         m
     }
 
-    /// Parses the atproto JSON form of a record from `collection`. A `$type`,
-    /// if present, must match `collection`.
-    pub fn from_json(collection: &str, v: &Value) -> Result<Record> {
+    /// Parses the atproto JSON form of a record from `collection`, which must
+    /// be one of the Veil collections of namespace `ns`. A `$type`, if
+    /// present, must match `collection`.
+    pub fn from_json(ns: &Namespace, collection: &str, v: &Value) -> Result<Record> {
         let o = v.as_object().ok_or(Error::Malformed("record is not an object"))?;
         if let Some(t) = o.get("$type")
             && t.as_str() != Some(collection)
         {
             return Err(Error::Malformed("record $type"));
         }
-        let r = if collection == nsid::key() {
+        let r = if collection == ns.key() {
             Record::Key(KeyRecord {
                 suite: suite(o)?,
                 verification_key: get_bytes(o, "verificationKey")?,
@@ -202,7 +204,7 @@ impl Record {
                     .collect::<Result<_>>()?,
                 signature: get_bytes(o, "signature")?,
             })
-        } else if collection == nsid::head() {
+        } else if collection == ns.head() {
             Record::Head(Head {
                 suite: suite(o)?,
                 identity: Identity(fixed(o, "identity")?),
@@ -212,13 +214,13 @@ impl Record {
                 index_blob: o.get("index").map(parse_blob).transpose()?,
                 signature: get_bytes(o, "signature")?,
             })
-        } else if collection == nsid::grant() {
+        } else if collection == ns.grant() {
             let g = GrantPage { suite: suite(o)?, entries: get_bytes(o, "entries")? };
             g.validate()?;
             Record::Grant(g)
-        } else if collection == nsid::delivery() {
+        } else if collection == ns.delivery() {
             Record::Delivery(DeliveryRecord { suite: suite(o)?, sealed: get_box(o)? })
-        } else if collection == nsid::sealed() {
+        } else if collection == ns.sealed() {
             Record::Sealed(SealedRecord {
                 suite: suite(o)?,
                 sealed: get_box(o)?,
@@ -234,7 +236,7 @@ impl Record {
                     })
                     .collect::<Result<_>>()?,
             })
-        } else if collection == nsid::keyring() {
+        } else if collection == ns.keyring() {
             let k = o.get("kdf").and_then(|k| k.as_object()).ok_or(Error::Malformed("keyring kdf"))?;
             if get_str(k, "alg")? != KEYRING_KDF {
                 return Err(Error::Malformed("keyring kdf alg"));
@@ -249,7 +251,7 @@ impl Record {
                 },
                 sealed: get_box(o)?,
             })
-        } else if collection == nsid::link() {
+        } else if collection == ns.link() {
             let l = match (o.get("veil"), o.get("pointer"), o.get("account")) {
                 (Some(_), None, None) => LinkRecord::PublicPointer { veil: get_str(o, "veil")? },
                 (None, Some(_), None) => LinkRecord::PrivatePointer { pointer: fixed(o, "pointer")? },

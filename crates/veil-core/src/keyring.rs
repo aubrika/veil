@@ -12,7 +12,7 @@ use crate::kdf::{format_hash, label};
 use crate::seal::{LENGTH_PREFIX_LEN, Part, Position, SealedBox, pad, unpad};
 use crate::suite::backends::password::argon2id;
 use crate::suite::{KEM_SEED_LEN, SIGNING_SEED_LEN, SUITE, SuiteId, TAG_LEN};
-use crate::{Error, Identity, Result, Rng};
+use crate::{Error, Identity, Namespace, Result, Rng};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -498,6 +498,7 @@ impl KeyringRecord {
     /// Seals `keyring` under `key`, which `kdf` derives from the passphrase.
     /// The record sits at `<ns>.keyring/self` in `owner`'s Veil.
     pub fn seal(
+        ns: &Namespace,
         keyring: &Keyring,
         key: &[u8; 32],
         kdf: KdfParams,
@@ -507,7 +508,7 @@ impl KeyringRecord {
         let cbor = keyring.to_cbor();
         let steps = (cbor.len() + LENGTH_PREFIX_LEN + TAG_LEN).div_ceil(KEYRING_STEP);
         let pt = pad(&cbor, steps * KEYRING_STEP - TAG_LEN)?;
-        let collection = crate::nsid::keyring();
+        let collection = ns.keyring();
         let pos = Position {
             suite: SUITE,
             author: owner,
@@ -518,11 +519,12 @@ impl KeyringRecord {
         Ok(KeyringRecord { suite: SUITE, kdf, sealed: SealedBox::seal(SUITE, key, &pos.aad(), &pt, rng) })
     }
 
-    pub fn open(&self, key: &[u8; 32], owner: &Identity) -> Result<Keyring> {
+    /// Opens the keyring record of `owner`'s Veil in namespace `ns`.
+    pub fn open(&self, ns: &Namespace, key: &[u8; 32], owner: &Identity) -> Result<Keyring> {
         if self.sealed.ciphertext.is_empty() || !self.sealed.ciphertext.len().is_multiple_of(KEYRING_STEP) {
             return Err(Error::Malformed("keyring size"));
         }
-        let collection = crate::nsid::keyring();
+        let collection = ns.keyring();
         let pos = Position {
             suite: self.suite,
             author: owner,

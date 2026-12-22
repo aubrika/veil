@@ -30,5 +30,6 @@ pub mod suite;
 
 pub use address::{Address, Identity, ReaderId};
 pub use error::{Error, Result};
+pub use nsid::Namespace;
 pub use rng::{OsRng, Rng};
 pub use suite::{SUITE, SUITE_1, SuiteId};

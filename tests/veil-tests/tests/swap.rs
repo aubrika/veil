@@ -18,15 +18,16 @@ use veil_core::delivery::kind;
 use veil_core::kdf::{format_hash, label};
 use veil_core::keyring::KdfParams;
 use veil_core::record::Record;
-use veil_core::{Address, Error, OsRng, SUITE, SuiteId, nsid};
+use veil_core::{Address, Error, OsRng, SUITE, SuiteId};
 use veil_tests::memory::{MemoryHost, MemoryRepo};
+use veil_tests::{ns, nsid};
 
 type TestOwner = Owner<MemoryRepo, OsRng>;
 
 /// Creates a Veil in a new repository on `host`, with its keyring in the Veil.
 fn veil(host: &MemoryHost, did: &str) -> TestOwner {
     let store = KeyringStore::from_passphrase(b"pass", KdfParams::insecure_fast(&mut OsRng)).unwrap();
-    Owner::create(host.create_repo(did), OsRng, store).unwrap()
+    Owner::create(&ns(), host.create_repo(did), OsRng, store).unwrap()
 }
 
 /// Opens `target` as `reader`, with default options.
@@ -41,7 +42,7 @@ fn veil_with_a_reader(host: &MemoryHost) -> (TestOwner, TestOwner, AudienceId) {
     let mut a = veil(host, "did:plc:a");
     let b = veil(host, "did:plc:b");
     let circle = a.create_audience(kind::CIRCLE, "circle");
-    let key = fetch_reader_key(host, &b.address()).unwrap();
+    let key = fetch_reader_key(host, &ns(), &b.address()).unwrap();
     a.add_reader(&key).unwrap();
     a.admit(&key.id, circle, Tie::Grant).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"under the active suite", &[]).unwrap();
@@ -164,7 +165,7 @@ fn a_suite_this_build_lacks_is_refused() {
     for ((collection, _), value) in &snapshot.records {
         let mut other = value.clone();
         other["suite"] = UNKNOWN.into();
-        assert_eq!(Record::from_json(collection, &other), Err(Error::UnsupportedSuite(UNKNOWN)), "{collection}");
+        assert_eq!(Record::from_json(&ns(), collection, &other), Err(Error::UnsupportedSuite(UNKNOWN)), "{collection}");
     }
 
     // A sealed record of an unknown suite is reported and skipped. The same
@@ -280,16 +281,16 @@ mod two_suites {
             assert_ne!(Delivery::rkey(suite, &key, &owner), Delivery::rkey(other, &key, &owner));
             // A delivery record, through its JSON form.
             let delivery = Delivery { keys: vec![KeyEntry { kind: kind::CIRCLE, key: [9; 32] }] };
-            let (rkey, record) = delivery.seal(suite, &key, &owner, &mut OsRng).unwrap();
-            let json = Record::Delivery(record).to_json();
+            let (rkey, record) = delivery.seal(&ns(), suite, &key, &owner, &mut OsRng).unwrap();
+            let json = Record::Delivery(record).to_json(&ns());
             assert_eq!(json["suite"], suite.byte());
-            let Record::Delivery(mut read) = Record::from_json(&nsid::delivery(), &json).unwrap() else {
+            let Record::Delivery(mut read) = Record::from_json(&ns(), &nsid::delivery(), &json).unwrap() else {
                 unreachable!()
             };
-            assert_eq!(Delivery::open(&read, &key, &owner, &rkey).unwrap(), delivery);
+            assert_eq!(Delivery::open(&ns(), &read, &key, &owner, &rkey).unwrap(), delivery);
             // The same bytes relabelled as the other suite do not open.
             read.suite = other;
-            assert!(Delivery::open(&read, &key, &owner, &rkey).is_err());
+            assert!(Delivery::open(&ns(), &read, &key, &owner, &rkey).is_err());
         }
     }
 
@@ -308,7 +309,7 @@ mod two_suites {
         let collections = [nsid::key(), nsid::keyring(), nsid::grant(), nsid::delivery(), nsid::sealed()];
         for collection in collections {
             for (rkey, json) in host.list_records(did, &collection).unwrap() {
-                index.put(&collection, &rkey, Record::from_json(&collection, &json).unwrap().hash(SUITE));
+                index.put(&collection, &rkey, Record::from_json(&ns(), &collection, &json).unwrap().hash(SUITE));
             }
         }
         let (collection, rkey, record) = extra;
@@ -317,8 +318,12 @@ mod two_suites {
         let signed = head(Head::create(sk, counter, did, &index, Some(blob), &mut OsRng), &index);
         repo.apply_writes(
             &[
-                Write::Create { collection, rkey, value: record.to_json() },
-                Write::Update { collection: nsid::head(), rkey: "self".into(), value: Record::Head(signed).to_json() },
+                Write::Create { collection, rkey, value: record.to_json(&ns()) },
+                Write::Update {
+                    collection: nsid::head(),
+                    rkey: "self".into(),
+                    value: Record::Head(signed).to_json(&ns()),
+                },
             ],
             None,
         )
@@ -382,7 +387,7 @@ mod two_suites {
             for path in index.entries.keys() {
                 let json = host.get_record("did:plc:a", &path.collection, &path.rkey).unwrap();
                 let record = match json {
-                    Some(json) => Record::from_json(&path.collection, &json).unwrap(),
+                    Some(json) => Record::from_json(&ns(), &path.collection, &json).unwrap(),
                     None => Record::Link(veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:x".into() }),
                 };
                 other_index.put(&path.collection, &path.rkey, record.hash(other));
@@ -406,7 +411,7 @@ mod two_suites {
             Err(ClientError::Invalid(why)) => assert!(why.contains("the head is of suite"), "{why}"),
             other => panic!("expected a suite mismatch, got {:?}", other.err()),
         }
-        assert!(fetch_reader_key(&host, &a.address()).is_err());
+        assert!(fetch_reader_key(&host, &ns(), &a.address()).is_err());
     }
 
     /// The suite an identity belongs to is part of what names a Veil. The suite
@@ -428,7 +433,7 @@ mod two_suites {
         let address = Address::new(other, a.identity(), Some("did:plc:a".into()));
         assert_eq!(Address::parse(&address.to_string()).unwrap(), address);
         assert_ne!(address.to_string(), a.address().to_string());
-        assert!(matches!(fetch_reader_key(&host, &address), Err(ClientError::Core(e)) if e == mismatch));
+        assert!(matches!(fetch_reader_key(&host, &ns(), &address), Err(ClientError::Core(e)) if e == mismatch));
         let mut c = veil(&host, "did:plc:c");
         assert!(refused(open(&host, &mut c, Target::Address(address))));
         assert!(c.keyring().veil(&a.identity()).is_none(), "nothing is pinned from a refused key record");
@@ -473,9 +478,9 @@ mod two_suites {
         let record = record_with(link(other, SUITE));
         record.verify_self().unwrap();
         assert_eq!((record.root_identity(), record.identity()), (old_id, new_id));
-        let json = Record::Key(record.clone()).to_json();
+        let json = Record::Key(record.clone()).to_json(&ns());
         assert_eq!(json["predecessors"][0]["suite"], other.byte());
-        assert_eq!(Record::from_json(&nsid::key(), &json).unwrap(), Record::Key(record.clone()));
+        assert_eq!(Record::from_json(&ns(), &nsid::key(), &json).unwrap(), Record::Key(record.clone()));
 
         // A reader who pinned the old identity, under its suite, follows the
         // succession to the new one.
@@ -513,7 +518,7 @@ mod two_suites {
         let other = if SUITE == one { two } else { one };
         let host = MemoryHost::new();
         let (mut a, b, _) = veil_with_a_reader(&host);
-        let mut key = fetch_reader_key(&host, &b.address()).unwrap();
+        let mut key = fetch_reader_key(&host, &ns(), &b.address()).unwrap();
         assert_eq!(key.suite, SUITE);
         key.suite = other;
         key.id = Identity([5; 48]);

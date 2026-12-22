@@ -19,6 +19,23 @@ specification. It describes what the reference implementation does.
 - `info(label, f1, …, fn) = tag(label) || u8(suite) || bytes(f1) || … || bytes(fn)`.
 - `base32`: RFC 4648 alphabet, lowercase, no padding.
 - Suite 1 is `0x01`.
+- `<ns>`: the namespace of a Veil's collections. See below.
+
+## Namespace
+
+A Veil's records are in seven collections: `<ns>.key`, `<ns>.head`,
+`<ns>.grant`, `<ns>.delivery`, `<ns>.sealed`, `<ns>.keyring` and `<ns>.link`.
+`<ns>` is chosen by whoever deploys Veil, and an owner and its readers must
+use the same one. It is a lowercase atproto NSID domain authority: two or more
+segments separated by `.`, each of 1 to 63 characters from `a-z`, `0-9` and
+`-`, none starting or ending with `-`, the first not starting with a digit,
+and at most 253 characters in all. The test vectors use `dev.example`, which
+is a placeholder.
+
+The full collection name, as UTF-8, is what appears wherever this document
+says `collection`: in associated data and in the index. So the namespace is
+bound into everything sealed and into what the head signs, and no record
+carries it in any other way.
 
 ## Suites
 

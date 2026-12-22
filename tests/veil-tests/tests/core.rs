@@ -11,7 +11,7 @@ use veil_core::seal::{Part, Position, SealedBox};
 use veil_core::sealed::*;
 use veil_core::suite::*;
 use veil_core::*;
-use veil_tests::TestRng;
+use veil_tests::{TestRng, ns, nsid};
 
 fn rng(tag: &str) -> TestRng {
     TestRng::new(tag.as_bytes())
@@ -117,14 +117,14 @@ fn deliveries() {
     let d = Delivery {
         keys: vec![KeyEntry { kind: kind::CIRCLE, key: r.array() }, KeyEntry { kind: kind::APP, key: r.array() }],
     };
-    let (rkey, rec) = d.seal(SUITE_1, &pk, &owner, &mut r).unwrap();
+    let (rkey, rec) = d.seal(&ns(), SUITE_1, &pk, &owner, &mut r).unwrap();
     assert_eq!(rkey, Delivery::rkey(SUITE_1, &pk, &owner));
     assert_eq!(rec.sealed.to_bytes().len(), 2048);
-    assert_eq!(Delivery::open(&rec, &pk, &owner, &rkey).unwrap(), d);
+    assert_eq!(Delivery::open(&ns(), &rec, &pk, &owner, &rkey).unwrap(), d);
     let other: [u8; 32] = r.array();
-    assert!(Delivery::open(&rec, &other, &owner, &rkey).is_err());
+    assert!(Delivery::open(&ns(), &rec, &other, &owner, &rkey).is_err());
     // an empty delivery is the same size
-    let (_, empty) = Delivery::default().seal(SUITE_1, &pk, &owner, &mut r).unwrap();
+    let (_, empty) = Delivery::default().seal(&ns(), SUITE_1, &pk, &owner, &mut r).unwrap();
     assert_eq!(empty.sealed.ciphertext.len(), rec.sealed.ciphertext.len());
 }
 
@@ -235,14 +235,14 @@ fn keyring_round_trip() {
     kr.veil_mut(&sk.identity()).locators.push("did:plc:y".into());
     let kdf = KdfParams::insecure_fast(&mut r);
     let key = kdf.derive(b"correct horse").unwrap();
-    let rec = KeyringRecord::seal(&kr, &key, kdf.clone(), &sk.identity(), &mut r).unwrap();
+    let rec = KeyringRecord::seal(&ns(), &kr, &key, kdf.clone(), &sk.identity(), &mut r).unwrap();
     assert_eq!(rec.sealed.ciphertext.len(), 65536);
-    assert_eq!(rec.open(&key, &sk.identity()).unwrap(), kr);
+    assert_eq!(rec.open(&ns(), &key, &sk.identity()).unwrap(), kr);
     let wrong = kdf.derive(b"wrong").unwrap();
-    assert!(rec.open(&wrong, &sk.identity()).is_err());
+    assert!(rec.open(&ns(), &wrong, &sk.identity()).is_err());
     // JSON round trip keeps the record and its hash
     let rr = Record::Keyring(rec);
-    let back = Record::from_json(&nsid::keyring(), &rr.to_json()).unwrap();
+    let back = Record::from_json(&ns(), &nsid::keyring(), &rr.to_json(&ns())).unwrap();
     assert_eq!(back, rr);
 }
 
@@ -308,7 +308,7 @@ fn json_round_trip_all_records() {
         &mut r,
     ));
     let grant = Record::Grant(GrantPage::random(SUITE_1, &mut r));
-    let (_, d) = Delivery::default().seal(SUITE_1, &[1; 32], &id, &mut r).unwrap();
+    let (_, d) = Delivery::default().seal(&ns(), SUITE_1, &[1; 32], &id, &mut r).unwrap();
     let delivery = Record::Delivery(d);
     let coll = nsid::sealed();
     let pos = Position { suite: SUITE_1, author: &id, collection: &coll, rkey: "x", part: Part::Record };
@@ -323,9 +323,9 @@ fn json_round_trip_all_records() {
     });
     let link = Record::Link(veil_core::link::LinkRecord::Acknowledgement { account: "did:plc:z".into() });
     for rec in [key, head, grant, delivery, sealed, link] {
-        let j = rec.to_json();
+        let j = rec.to_json(&ns());
         let s = serde_json::to_string(&j).unwrap();
-        let back = Record::from_json(&rec.collection(), &serde_json::from_str(&s).unwrap()).unwrap();
+        let back = Record::from_json(&ns(), &rec.collection(&ns()), &serde_json::from_str(&s).unwrap()).unwrap();
         assert_eq!(back, rec);
         assert_eq!(back.hash(SUITE_1), rec.hash(SUITE_1));
     }

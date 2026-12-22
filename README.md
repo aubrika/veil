@@ -13,7 +13,7 @@ What a client needs:
 | `crates/veil-core` | Record formats and cryptography. No I/O |
 | `crates/veil-core/src/suite` | The only directory that names an algorithm. `fusebox.rs` defines suite 1 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384) and picks the suite a build writes |
 | `crates/veil-client` | Owner and reader flows over any host, and an XRPC host for any PDS |
-| `lexicons` | The seven record lexicons, under the placeholder namespace `dev.example` |
+| `lexicons` | The seven record lexicons, written for the placeholder namespace `dev.example` (see [`lexicons/README.md`](lexicons/README.md)) |
 | `docs/FORMATS.md` | Byte-level encodings |
 
 Testing and verification, under `tests/`:
@@ -47,7 +47,7 @@ A test-only second suite (SHA3-384, XChaCha20-Poly1305) checks that this holds:
 
 ```sh
 cargo test -p veil-tests --features swap-read --test swap                   # one build reads two suites
-cargo test -p veil-tests --features swap --test swap --test flows --test review --test slots   # every flow on the other suite
+cargo test -p veil-tests --features swap --test swap --test flows --test review --test slots --test namespace   # every flow on the other suite
 ```
 
 A swap does not move a holder's existing keys or records to the new suite.
@@ -59,21 +59,41 @@ such a succession. Nothing makes one yet.
 ## A sketch of the API
 
 ```rust
-use veil_client::{Owner, KeyRef, KeyringStore, Tie, open_veil, Target, OpenOptions};
+use veil_client::{Namespace, Owner, KeyRef, KeyringStore, Tie, open_veil, Target, OpenOptions};
 use veil_client::reader::fetch_reader_key;
 
+// The namespace of the Veil's collections. An owner and its readers use the same one.
+let ns = Namespace::placeholder();
+
 // Owner: create a Veil, a circle, grant a reader, publish under the circle.
-let mut alice = Owner::create(repo, OsRng, KeyringStore::from_passphrase(pass, kdf)?)?;
+let mut alice = Owner::create(&ns, repo, OsRng, KeyringStore::from_passphrase(pass, kdf)?)?;
 let friends = alice.create_audience(kind::CIRCLE, "friends");
-let bob = fetch_reader_key(&host, &bob_address)?;
+let bob = fetch_reader_key(&host, &ns, &bob_address)?;
 alice.add_reader(&bob)?;
 alice.admit(&bob.id, friends, Tie::Grant)?;
 alice.publish(&[KeyRef::Audience(friends)], b"hello", &[])?;
 alice.commit()?;
 
 // Reader: open Alice's Veil by address.
-let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address), &OpenOptions::default())?;
+let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address), &OpenOptions::in_namespace(&ns))?;
 ```
+
+## The namespace
+
+A Veil's records live in seven collections, `<ns>.key`, `<ns>.head` and so on.
+`<ns>` is a value the caller gives: a `Namespace`, passed to the owner's
+constructors, to `fetch_reader_key` and `check_link`, and in `OpenOptions`.
+Nothing is read from a global or from the environment.
+
+`Namespace::placeholder()` is `dev.example`, which nobody holds. It suits
+tests, trials and private networks. Records for other people to rely on belong
+under a domain their publisher controls, as atproto expects of any lexicon:
+`Namespace::new("com.yourdomain.veil")`.
+
+Collection names are signed into the head's index and bound into the
+associated data of everything sealed. A Veil written in one namespace does not
+open or verify in another, and a host cannot present it under another. An
+owner can grant to a reader whose own Veil is in a different namespace.
 
 One record can hold parts under different locks. The record's own lock is
 outermost, and each nested slot has a lock of its own inside it:
@@ -126,6 +146,11 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
   its address or the keyring gives, and a succession chain that crosses
   suites verifies key by key; and every flow and review test passes with the second
   suite active.
+- **Namespace.** A Veil in a namespace of its own, read by a reader whose own
+  Veil is in another: every record is in that namespace's collections, and
+  loading, restoring and links work there; nothing is found in the wrong
+  namespace; a host's copy of a Veil under another namespace's collection
+  names is refused; and nothing sealed for one namespace opens in another.
 - **Review.** One group of tests for each finding of the December 2026 review:
   a key record that claims a root it has no signed succession from, a keyring
   older than the head, a keyring record or key record the head does not cover,
