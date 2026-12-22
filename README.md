@@ -110,7 +110,9 @@ for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
 - **Slots.** One sealed record with parts under different locks: each reader
   opens the parts their keys allow; from outside it looks like any other
   record; a reader removed from a circle cannot open the circle's slot
-  afterwards; revoking a reader empties their slot and keeps the record;
+  afterwards; revoking a reader empties each slot whose lock includes that
+  reader's own pair key or matched key, which no one else could open, and
+  keeps the rest of the record;
   slots come through a restore; every rewrite replaces every slot; every key
   replacement rewrites every record with slots, so which records hold a used
   slot does not show; and a slot is bound to its layout, record and position.
