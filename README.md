@@ -57,11 +57,11 @@ It builds with stable Rust (1.97 when 1.0 was released) and has no `unsafe`
 code of its own. The client is blocking. A caller gives it the address of a
 PDS: it does not resolve handles or DIDs.
 
-**What 1.0 settles.** The formats of suite 1, as `docs/FORMATS.md` describes
-them and `tests/vectors/suite1.json` pins them. Every later 1.x release reads
-what 1.0 writes. A change that 1.0 could not read comes as a new suite byte or
-a new format version, never as a different reading of the same bytes. The
-Rust API follows semantic versioning.
+**No compatibility promise.** 1.0 is the first tagged release, not a
+commitment to stability. Neither the record formats nor the Rust API are
+promised to stay compatible from one release to the next, and a later release
+may be unable to read what this one writes. Pin a tag, and read
+`CHANGELOG.md` before moving to another.
 
 ## Layout
 

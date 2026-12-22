@@ -2,15 +2,17 @@
 
 ## 1.0.0
 
-The first release. It settles the formats of suite 1: every later 1.x
-release reads what 1.0 writes.
+The first tagged release. It makes no promise of compatibility: a later
+release may change the formats or the API, and may be unable to read what
+this one writes.
 
 Before 1.0 the repository held a pre-release build, version 0.1.0. What
 changed from it:
 
 ### Formats
 
-These are the last changes that records written earlier do not survive.
+An address written by 0.1.0 does not parse in 1.0.0, and a key record with
+predecessors written by 0.1.0 is refused.
 
 - **An address carries its suite.** It is now
   `veil:` + base32(suite ‖ identity ‖ checksum), 90 characters, and the

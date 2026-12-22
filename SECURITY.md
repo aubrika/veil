@@ -21,6 +21,5 @@ tests of hostile behaviour are short.
 
 ## Versions
 
-Fixes go into the latest 1.x release. A fix that has to change a format
-comes as a new suite byte or a new format version, never as a different
-reading of existing records.
+Fixes go into the latest release only. A fix may change a format or the
+API. No release is promised to read what an earlier one wrote.
