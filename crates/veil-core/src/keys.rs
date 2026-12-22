@@ -22,14 +22,17 @@ pub struct SigningKey {
 }
 
 impl SigningKey {
+    /// A new signing key.
     pub fn generate(rng: &mut impl Rng) -> Self {
         Self::from_seed(rng.array())
     }
+    /// The signing key that `seed` generates.
     pub fn from_seed(seed: [u8; SIGNING_SEED_LEN]) -> Self {
         // expect(): the seed has the length the scheme takes.
         let vk = Sig::verification_key(&seed).expect("key generation from a seed of the right length");
         SigningKey { seed, vk: VerificationKey(vk) }
     }
+    /// The seed: the form a keyring stores the key in.
     pub fn seed(&self) -> &[u8; SIGNING_SEED_LEN] {
         &self.seed
     }
@@ -37,9 +40,11 @@ impl SigningKey {
     pub fn suite(&self) -> SuiteId {
         SUITE
     }
+    /// The verification key.
     pub fn verification_key(&self) -> &VerificationKey {
         &self.vk
     }
+    /// The identity of this key under the suite this build writes.
     pub fn identity(&self) -> Identity {
         self.vk.identity(SUITE)
     }
@@ -62,6 +67,7 @@ impl VerificationKey {
         }
         Ok(VerificationKey(b.to_vec()))
     }
+    /// The identity of this key as a key of `suite`.
     pub fn identity(&self, suite: SuiteId) -> Identity {
         Identity::of_verification_key(suite, &self.0)
     }
@@ -80,14 +86,17 @@ pub struct DecryptionKey {
 }
 
 impl DecryptionKey {
+    /// A new decryption key.
     pub fn generate(rng: &mut impl Rng) -> Self {
         Self::from_seed(rng.array())
     }
+    /// The decryption key that `seed` generates.
     pub fn from_seed(seed: [u8; KEM_SEED_LEN]) -> Self {
         // expect(): the seed has the length the KEM takes.
         let public = Kem::encryption_key(&seed).expect("key generation from a seed of the right length");
         DecryptionKey { seed, public: EncryptionKey(public) }
     }
+    /// The seed: the form a keyring stores the key in.
     pub fn seed(&self) -> &[u8; KEM_SEED_LEN] {
         &self.seed
     }
@@ -95,6 +104,7 @@ impl DecryptionKey {
     pub fn suite(&self) -> SuiteId {
         SUITE
     }
+    /// The encryption key, which others seal grants to.
     pub fn encryption_key(&self) -> &EncryptionKey {
         &self.public
     }

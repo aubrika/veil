@@ -14,9 +14,23 @@ use crate::{Identity, Result, Rng};
 /// acknowledgement inside the Veil: the other account's DID).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkRecord {
-    PublicPointer { veil: String },
-    PrivatePointer { pointer: [u8; 48] },
-    Acknowledgement { account: String },
+    /// In another account's repository, for anyone to read: that account's
+    /// Veil.
+    PublicPointer {
+        /// The Veil's address, as written.
+        veil: String,
+    },
+    /// In another account's repository: a pointer that only readers of the
+    /// Veil's private acknowledgement can tell is to that Veil.
+    PrivatePointer {
+        /// See [`private_pointer`].
+        pointer: [u8; 48],
+    },
+    /// In the Veil: the account a public pointer is in, which confirms it.
+    Acknowledgement {
+        /// The other account's DID.
+        account: String,
+    },
 }
 
 impl LinkRecord {
@@ -42,19 +56,24 @@ pub fn private_pointer(identity: &Identity, nonce: &[u8; 32]) -> [u8; 48] {
 /// lock, holding the other account's DID and the random value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrivateAck {
+    /// The other account's DID.
     pub account: String,
+    /// The random value hashed into the pointer.
     pub nonce: [u8; 32],
 }
 
 impl PrivateAck {
+    /// An acknowledgement of `account`, with a new random value.
     pub fn new(account: &str, rng: &mut impl Rng) -> Self {
         PrivateAck { account: account.to_string(), nonce: rng.array() }
     }
+    /// The plaintext to seal.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::tagged("veil/link-ack/v1");
         w.str(&self.account).raw(&self.nonce);
         w.finish()
     }
+    /// Parses the plaintext of a sealed record.
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
         let mut r = Reader::new(b, "private link acknowledgement");
         r.expect_tag("veil/link-ack/v1")?;

@@ -117,11 +117,17 @@ pub const SUITE: SuiteId = SuiteId::of::<Active>();
 /// Suite 1, whichever suite is active. The test vectors are suite 1.
 pub const SUITE_1: SuiteId = SuiteId::of::<Cnsa2>();
 
+/// The active suite's hash.
 pub type Hash = <Active as Suite>::Hash;
+/// The active suite's KDF.
 pub type Kdf = <Active as Suite>::Kdf;
+/// The active suite's AEAD.
 pub type Aead = <Active as Suite>::Aead;
+/// The active suite's signature scheme.
 pub type Sig = <Active as Suite>::Sig;
+/// The active suite's KEM.
 pub type Kem = <Active as Suite>::Kem;
+/// The active suite's HPKE.
 pub type Hpke = <Active as Suite>::Hpke;
 
 // The lengths of the active suite's keys. A holder's own keys are held in
@@ -130,7 +136,9 @@ pub type Hpke = <Active as Suite>::Hpke;
 
 /// The seed a signing key is generated from.
 pub const SIGNING_SEED_LEN: usize = <Sig as SigAlg>::SEED_LEN;
+/// The length of a verification key.
 pub const VERIFICATION_KEY_LEN: usize = <Sig as SigAlg>::VK_LEN;
+/// The length of a signature.
 pub const SIGNATURE_LEN: usize = <Sig as SigAlg>::SIG_LEN;
 /// The seed a decryption key is generated from.
 pub const KEM_SEED_LEN: usize = <Kem as KemAlg>::SEED_LEN;

@@ -10,6 +10,7 @@ use crate::suite::SuiteId;
 use crate::{Identity, ReaderId};
 use zeroize::Zeroizing;
 
+/// A 32-byte symmetric key.
 pub type Key = [u8; 32];
 
 /// Random bytes in a record key (see [`crate::address::random_rkey`]).

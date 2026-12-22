@@ -43,6 +43,7 @@ pub struct AudienceId(pub [u8; 16]);
 /// One key in a lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyRef {
+    /// The current key of one of this holder's audiences.
     Audience(AudienceId),
     /// The current granted pair key for one reader.
     Reader(ReaderId),
@@ -85,6 +86,7 @@ pub struct ReaderKey {
     pub id: ReaderId,
     /// The suite the encryption key belongs to.
     pub suite: SuiteId,
+    /// The key to seal the grant to.
     pub encryption_key: EncryptionKey,
     /// True for a bare key, which has no Veil and so no key record or
     /// identity behind it.
@@ -102,7 +104,12 @@ impl ReaderKey {
 pub enum KeyringStore {
     /// In the `<ns>.keyring` record of this Veil, sealed under a key derived
     /// from the recovery passphrase. Rewritten on every commit.
-    InVeil { key: Zeroizing<[u8; 32]>, kdf: KdfParams },
+    InVeil {
+        /// The key the keyring is sealed under.
+        key: Zeroizing<[u8; 32]>,
+        /// How that key was derived, which the keyring record carries.
+        kdf: KdfParams,
+    },
     /// Somewhere else (an operating-system keystore, a file): the caller
     /// saves [`Owner::keyring`] after each commit.
     Elsewhere,
@@ -145,11 +152,14 @@ impl KeyringStore {
 /// What a restore found, for the holder to confirm.
 #[derive(Clone, Debug)]
 pub struct AudienceSummary {
+    /// The audience's id.
     pub id: AudienceId,
     /// The audience kind the holder gave at creation, which is also the kind
     /// readers see in their delivery.
     pub kind: u8,
+    /// The holder's own name for it.
     pub label: String,
+    /// The readers in it.
     pub members: Vec<ReaderId>,
 }
 
@@ -174,7 +184,9 @@ type Key = [u8; 32];
 /// inside the record. Its readers need the record's lock and this one.
 #[derive(Clone, Copy, Debug)]
 pub struct Slot<'a> {
+    /// The keys of the slot's lock: one to three, as for a record.
     pub lock: &'a [KeyRef],
+    /// What the slot holds.
     pub content: &'a [u8],
 }
 
@@ -195,6 +207,7 @@ pub struct Slots<'a> {
 
 /// One of this holder's own sealed records, opened.
 pub struct OwnRecord {
+    /// The record's content.
     pub content: Zeroizing<Vec<u8>>,
     /// The record's blobs, opened, in the order the record lists them.
     pub blobs: Vec<Zeroizing<Vec<u8>>>,
@@ -212,7 +225,9 @@ pub struct OwnSlots {
 
 /// One used slot: the keys of its lock, and its content.
 pub struct OwnSlot {
+    /// The keys of the slot's lock.
     pub lock: Vec<KeyRef>,
+    /// What the slot holds.
     pub content: Zeroizing<Vec<u8>>,
 }
 
@@ -232,6 +247,11 @@ enum Staged {
     Delete,
 }
 
+/// A holder's own Veil: its keys, its keyring, and the repository it is
+/// written to.
+///
+/// Changes are staged in memory and written by [`commit`](Self::commit), all
+/// or nothing, with one new signed head.
 pub struct Owner<R: Repo, G: Rng> {
     /// The namespace of this Veil's collections.
     ns: Namespace,
@@ -538,10 +558,14 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         self.key_record.root_identity()
     }
 
+    /// This Veil's address: its suite, its current identity, and the repository
+    /// it is written to.
     pub fn address(&self) -> Address {
         Address::new(SUITE, self.identity(), Some(self.repo.did()))
     }
 
+    /// The keyring. A caller that keeps it outside the Veil saves it after each
+    /// commit.
     pub fn keyring(&self) -> &Keyring {
         &self.keyring
     }
@@ -561,6 +585,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         (&mut self.keyring, me)
     }
 
+    /// The repository this Veil is written to.
     pub fn repo(&self) -> &R {
         &self.repo
     }
@@ -571,10 +596,12 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         &self.ns
     }
 
+    /// The index the head in the repository covers.
     pub fn index(&self) -> &Index {
         &self.committed
     }
 
+    /// Every audience, with its members.
     pub fn audiences(&self) -> Vec<AudienceSummary> {
         self.keyring
             .audiences
@@ -1140,7 +1167,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                 if let Some((Some(page), Some(slot))) = grant_entry
                     && let Record::Grant(mut g) = o.fetch_own(&o.ns.grant(), &page)?
                 {
-                    g.clear_entry(slot as usize, &mut o.rng);
+                    g.clear_entry(slot as usize, &mut o.rng)?;
                     o.stage(Record::Grant(g), &page);
                 }
                 if let Some(s) = o.reader_state_mut(&r) {

@@ -28,17 +28,21 @@ pub struct Index {
 /// key, which is the order the index lists records in.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordPath {
+    /// The collection's full name.
     pub collection: String,
+    /// The record key.
     pub rkey: String,
 }
 
 impl RecordPath {
+    /// The path of the record at `rkey` in `collection`.
     pub fn new(collection: &str, rkey: &str) -> Self {
         RecordPath { collection: collection.to_string(), rkey: rkey.to_string() }
     }
 }
 
 impl Index {
+    /// The canonical bytes, which a head's `index_hash` is the hash of.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::tagged("veil/index/v1");
         w.u32(self.entries.len() as u32);
@@ -71,14 +75,17 @@ impl Index {
         hash(suite, &[&self.to_bytes()])
     }
 
+    /// Lists a record, in place of any entry already at its path.
     pub fn put(&mut self, collection: &str, rkey: &str, record_hash: [u8; HASH_LEN]) {
         self.entries.insert(RecordPath::new(collection, rkey), record_hash);
     }
 
+    /// Removes a record's entry, if it has one.
     pub fn remove(&mut self, collection: &str, rkey: &str) {
         self.entries.remove(&RecordPath::new(collection, rkey));
     }
 
+    /// The hash listed for a record.
     pub fn get(&self, collection: &str, rkey: &str) -> Option<&[u8; HASH_LEN]> {
         self.entries.get(&RecordPath::new(collection, rkey))
     }
@@ -92,13 +99,22 @@ impl Index {
 /// A `<ns>.head` record: the signed statement of what the Veil holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Head {
+    /// The suite of the signature and of `index_hash`. A reader requires it to
+    /// be the key record's.
     pub suite: SuiteId,
+    /// The Veil's current identity: the hash of the key that signed this head.
     pub identity: Identity,
+    /// Rises with every head. A reader refuses a head lower than one it has seen.
     pub counter: u64,
+    /// The DID of the repository the owner writes to. A copy served from any
+    /// other repository is a mirror.
     pub locator: String,
+    /// The hash of the index.
     pub index_hash: [u8; HASH_LEN],
     /// Where the index is stored. Not signed: the hash is.
     pub index_blob: Option<BlobRef>,
+    /// The current signing key's signature over every field above except
+    /// `index_blob`.
     pub signature: Vec<u8>,
 }
 

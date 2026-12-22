@@ -22,6 +22,7 @@ pub struct Predecessor {
     /// The suite this key belongs to. Its identity is that suite's hash, and
     /// its signature is checked with that suite's scheme.
     pub suite: SuiteId,
+    /// The key.
     pub verification_key: Vec<u8>,
     /// This key's signature over the key that followed it.
     pub signature: Vec<u8>,
@@ -30,13 +31,17 @@ pub struct Predecessor {
 /// A `<ns>.key` record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyRecord {
+    /// The suite of the current keys.
     pub suite: SuiteId,
+    /// The current verification key. Its hash is the Veil's current identity.
     pub verification_key: Vec<u8>,
+    /// The key that grants to this Veil's holder are sealed to.
     pub encryption_key: Vec<u8>,
     /// Rises each time the encryption key is replaced.
     pub seq: u64,
     /// Earlier signing keys, oldest first.
     pub predecessors: Vec<Predecessor>,
+    /// The current signing key's signature over every other field.
     pub signature: Vec<u8>,
 }
 
@@ -45,11 +50,15 @@ pub struct KeyRecord {
 pub struct VerifiedKey {
     /// The current identity, and the suite it belongs to.
     pub identity: Identity,
+    /// The suite of the current identity and keys.
     pub suite: SuiteId,
     /// The first identity in the succession chain.
     pub root: Identity,
+    /// The current verification key.
     pub verification_key: VerificationKey,
+    /// The current encryption key.
     pub encryption_key: EncryptionKey,
+    /// The key record's sequence number.
     pub seq: u64,
     /// The successions from the pinned identity to the current one.
     pub successions: Vec<Succession>,
@@ -58,7 +67,9 @@ pub struct VerifiedKey {
 /// One signing-key succession: the holder of `from` signed over to `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Succession {
+    /// The identity that signed.
     pub from: Identity,
+    /// The identity it signed over to.
     pub to: Identity,
 }
 

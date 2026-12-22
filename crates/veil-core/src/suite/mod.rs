@@ -13,7 +13,7 @@
 //! The rest of the crate is written against `S: Suite`. Code that writes uses
 //! the active suite through the aliases in [`fusebox`]. Code that reads is
 //! handed a [`SuiteId`], the suite byte of the record in front of it, and
-//! [`with_suite!`] turns that byte into the suite's types: one comparison per
+//! `with_suite!` turns that byte into the suite's types: one comparison per
 //! operation, and then calls the compiler has resolved.
 
 /// Runs `$body` with the type `$S` bound to the suite `$id` names.
@@ -114,8 +114,11 @@ impl SuiteId {
 /// record's suite and not from the active one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Sizes {
+    /// A verification key.
     pub verification_key: usize,
+    /// A signature.
     pub signature: usize,
+    /// An encryption key.
     pub encryption_key: usize,
     /// One grant entry: the HPKE overhead and the 32-byte pair key.
     pub grant_entry: usize,

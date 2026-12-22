@@ -8,6 +8,9 @@
 //! - [`owner`]: everything a holder does to their own Veil.
 //! - [`reader`]: opening another holder's Veil.
 
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
 pub mod error;
 pub mod host;
 pub mod owner;

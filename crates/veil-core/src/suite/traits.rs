@@ -10,11 +10,17 @@ use crate::Result;
 pub trait Suite: Copy + Send + Sync + 'static {
     /// The suite byte.
     const ID: u8;
+    /// The hash.
     type Hash: HashAlg;
+    /// The key derivation function.
     type Kdf: KdfAlg;
+    /// The authenticated encryption.
     type Aead: AeadAlg;
+    /// The signature scheme.
     type Sig: SigAlg;
+    /// The key encapsulation mechanism.
     type Kem: KemAlg;
+    /// HPKE with this suite's KEM, KDF and AEAD, which grants are sealed with.
     type Hpke: HpkeAlg;
 }
 
@@ -37,8 +43,11 @@ pub trait KdfAlg {
 /// Authenticated encryption with associated data. Veil derives a fresh key
 /// and nonce for every ciphertext, so a nonce is never used twice with a key.
 pub trait AeadAlg {
+    /// The key length in bytes.
     const KEY_LEN: usize;
+    /// The nonce length in bytes.
     const NONCE_LEN: usize;
+    /// The tag length in bytes.
     const TAG_LEN: usize;
     /// Returns the ciphertext with its tag. `key` and `nonce` have the
     /// lengths above.
@@ -50,8 +59,11 @@ pub trait AeadAlg {
 /// A signature scheme with context strings. Secret keys are kept as seeds and
 /// expanded when used.
 pub trait SigAlg {
+    /// The length of the seed a key pair is generated from.
     const SEED_LEN: usize;
+    /// The length of a verification key.
     const VK_LEN: usize;
+    /// The length of a signature.
     const SIG_LEN: usize;
     /// The verification key of the key pair `seed` generates.
     fn verification_key(seed: &[u8]) -> Result<Vec<u8>>;
@@ -65,6 +77,7 @@ pub trait SigAlg {
 
 /// A key encapsulation mechanism. Secret keys are kept as seeds.
 pub trait KemAlg {
+    /// The length of the seed a key pair is generated from.
     const SEED_LEN: usize;
     /// The length of an encryption (encapsulation) key.
     const EK_LEN: usize;

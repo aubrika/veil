@@ -57,7 +57,9 @@ pub fn open_entry(
 /// grant entry length, concatenated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrantPage {
+    /// The suite of the keys the entries are sealed to.
     pub suite: SuiteId,
+    /// The entries, one after another.
     pub entries: Vec<u8>,
 }
 
@@ -66,34 +68,42 @@ impl GrantPage {
     pub fn random(suite: SuiteId, rng: &mut impl Rng) -> Self {
         GrantPage { suite, entries: rng.vec(suite.sizes().grant_entry * GRANT_ENTRIES_PER_PAGE) }
     }
+    /// Fails unless the page is exactly [`GRANT_ENTRIES_PER_PAGE`] entries
+    /// of its suite's entry length. A page read from JSON has passed this.
     pub fn validate(&self) -> Result<()> {
         if self.entries.len() != self.suite.sizes().grant_entry * GRANT_ENTRIES_PER_PAGE {
             return Err(Error::Malformed("grant page length"));
         }
         Ok(())
     }
-    /// The byte range of entry `i` within [`entries`](Self::entries).
-    fn entry_range(&self, i: usize) -> std::ops::Range<usize> {
+    /// The byte range of entry `i` within [`entries`](Self::entries), or
+    /// `None` if the page has no entry `i`.
+    fn entry_range(&self, i: usize) -> Option<std::ops::Range<usize>> {
         let len = self.suite.sizes().grant_entry;
-        i * len..(i + 1) * len
+        let start = i.checked_mul(len)?;
+        let end = start.checked_add(len)?;
+        (i < GRANT_ENTRIES_PER_PAGE && end <= self.entries.len()).then_some(start..end)
     }
-    pub fn entry(&self, i: usize) -> &[u8] {
-        &self.entries[self.entry_range(i)]
+    /// Entry `i`, or `None` if the page has no entry `i`.
+    pub fn entry(&self, i: usize) -> Option<&[u8]> {
+        self.entry_range(i).map(|range| &self.entries[range])
     }
     /// Puts `entry` in slot `i`. Fails if it is not one entry of this page's
-    /// suite.
+    /// suite, or the page has no slot `i`.
     pub fn set_entry(&mut self, i: usize, entry: &[u8]) -> Result<()> {
         if entry.len() != self.suite.sizes().grant_entry {
             return Err(Error::Malformed("grant entry length"));
         }
-        let range = self.entry_range(i);
+        let range = self.entry_range(i).ok_or(Error::Malformed("grant entry index"))?;
         self.entries[range].copy_from_slice(entry);
         Ok(())
     }
-    /// Overwrites entry `i` with random bytes, so it looks like any other unused entry.
-    pub fn clear_entry(&mut self, i: usize, rng: &mut impl Rng) {
-        let range = self.entry_range(i);
+    /// Overwrites entry `i` with random bytes, so it looks like any other
+    /// unused entry. Fails if the page has no entry `i`.
+    pub fn clear_entry(&mut self, i: usize, rng: &mut impl Rng) -> Result<()> {
+        let range = self.entry_range(i).ok_or(Error::Malformed("grant entry index"))?;
         rng.fill(&mut self.entries[range]);
+        Ok(())
     }
     /// Tries every entry with `dk`. Returns the index of the first entry that
     /// opens and the pair key inside it, or `None` if no entry is for this reader.
@@ -103,11 +113,9 @@ impl GrantPage {
         owner: &Identity,
         reader: &ReaderId,
     ) -> Option<(usize, Zeroizing<[u8; KEY_LEN]>)> {
-        for i in 0..GRANT_ENTRIES_PER_PAGE {
-            if let Ok(pair_key) = open_entry(self.suite, self.entry(i), dk, owner, reader) {
-                return Some((i, pair_key));
-            }
-        }
-        None
+        (0..GRANT_ENTRIES_PER_PAGE).find_map(|i| {
+            let pair_key = open_entry(self.suite, self.entry(i)?, dk, owner, reader).ok()?;
+            Some((i, pair_key))
+        })
     }
 }

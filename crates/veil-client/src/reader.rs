@@ -30,7 +30,11 @@ use zeroize::Zeroizing;
 /// current first.
 #[derive(Clone)]
 pub struct Me {
+    /// The reader's id: the root identity of their Veil, or the hash of their
+    /// bare key.
     pub id: ReaderId,
+    /// Their decryption keys, current first. Earlier ones still open grants
+    /// made to them.
     pub keys: Vec<DecryptionKey>,
 }
 
@@ -76,8 +80,17 @@ impl OpenOptions {
 /// Which keys a record's lock was built from, as far as the reader can tell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LockKey {
-    Audience { kind: u8 },
-    Pair { matched: bool },
+    /// An audience key the owner delivered.
+    Audience {
+        /// The kind the owner gave it.
+        kind: u8,
+    },
+    /// A pair key between the owner and this reader alone.
+    Pair {
+        /// True if it came from a match, false if from a grant.
+        matched: bool,
+    },
+    /// A group key.
     Group,
 }
 
@@ -86,6 +99,7 @@ pub struct OpenedSlot {
     /// The slot's position in the record. The app that wrote the record
     /// decides what each position means.
     pub index: usize,
+    /// What the slot holds.
     pub content: Zeroizing<Vec<u8>>,
     /// The keys the slot's lock was built from.
     pub lock_keys: Vec<LockKey>,
@@ -93,7 +107,9 @@ pub struct OpenedSlot {
 
 /// A sealed record this reader could open.
 pub struct OpenedRecord {
+    /// The record's key.
     pub rkey: String,
+    /// The record's content.
     pub content: Zeroizing<Vec<u8>>,
     /// The keys the record's lock was built from.
     pub lock_keys: Vec<LockKey>,
@@ -103,6 +119,7 @@ pub struct OpenedRecord {
     /// The nested slots this reader's keys open, in order of position. The
     /// reader cannot tell whether any of the others is in use.
     pub slots: Vec<OpenedSlot>,
+    /// References to the record's blobs. [`Opened::blob`] opens one.
     pub blobs: Vec<SealedBlobRef>,
     /// The suite the record is sealed under.
     pub suite: SuiteId,
@@ -138,6 +155,7 @@ pub struct Opened {
     pub has_pair_key: bool,
     /// How many audience keys this reader's deliveries carried.
     pub audience_keys: usize,
+    /// The sealed records this reader's keys open.
     pub records: Vec<OpenedRecord>,
     /// Records the head lists but the host did not serve.
     pub withheld: Vec<(String, String)>,
@@ -146,6 +164,7 @@ pub struct Opened {
     /// How many sealed records the index lists, including those this reader
     /// could not open.
     pub sealed_total: usize,
+    /// The index the head covers.
     pub index: Index,
     /// The owner's current encryption key, from the key record.
     encryption_key: EncryptionKey,
@@ -619,6 +638,7 @@ pub enum LinkStatus {
     Unacknowledged(Address),
     /// A private pointer this reader could not confirm.
     Private,
+    /// The account has no link record, or one that is not a pointer.
     None,
 }
 

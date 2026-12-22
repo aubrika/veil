@@ -151,6 +151,20 @@ fn parsers_take_any_text_and_bytes() {
     }
     assert!(Index::from_bytes(&index).is_ok() && Keyring::from_cbor(&keyring).is_ok());
 
+    // A grant page built by hand need not have the length a parsed one has.
+    for len in [0, 1, 100, SUITE.sizes().grant_entry, SUITE.sizes().grant_entry * 16 + 1] {
+        let mut page = GrantPage { suite: SUITE, entries: rng.vec(len) };
+        no_panic(&format!("a grant page of {len} bytes"), || {
+            let _ = page.find(&world.me.keys[0], &world.root, &world.reader);
+            for i in [0, 1, 15, 16, usize::MAX / 2, usize::MAX] {
+                let _ = page.entry(i);
+                let _ = page.set_entry(i, &[0; 8]);
+                let _ = page.set_entry(i, &vec![0; SUITE.sizes().grant_entry]);
+                let _ = page.clear_entry(i, &mut OsRng);
+            }
+        });
+    }
+
     // Records as JSON: every record of a real Veil, garbled, through the
     // parser and everything that then reads the parsed record.
     let records: Vec<(&(String, String), &Value)> = state.records.iter().collect();

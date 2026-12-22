@@ -10,8 +10,10 @@ use crate::suite::{KEY_LEN, SuiteId};
 use crate::{Error, Result};
 use zeroize::Zeroizing;
 
+/// The most keys one lock can require.
 pub const MAX_KEYS_PER_LOCK: usize = 3;
 
+/// A 32-byte symmetric key.
 pub type Key = [u8; KEY_LEN];
 
 /// Builds the lock for `keys`, in any order. Fails with `BadLock` unless there
@@ -39,6 +41,7 @@ pub struct CandidateLock {
     /// Indices into the `keys` passed to [`candidate_locks`] of the keys
     /// this lock was built from.
     pub key_indices: Vec<usize>,
+    /// The lock.
     pub lock: Zeroizing<Key>,
 }
 

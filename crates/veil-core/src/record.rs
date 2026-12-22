@@ -27,12 +27,19 @@ use serde_json::{Map, Value, json};
 /// Any Veil record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Record {
+    /// The key record.
     Key(KeyRecord),
+    /// The head.
     Head(Head),
+    /// A page of grant entries.
     Grant(GrantPage),
+    /// A delivery of audience keys to one reader.
     Delivery(DeliveryRecord),
+    /// A sealed record: content, and references to its blobs.
     Sealed(SealedRecord),
+    /// The holder's keyring, sealed.
     Keyring(KeyringRecord),
+    /// A link between an account and a Veil.
     Link(LinkRecord),
 }
 

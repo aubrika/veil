@@ -12,9 +12,12 @@ use crate::seal::{Part, Position, SealedBox};
 use crate::suite::SuiteId;
 use crate::{Error, Identity, Namespace, Result, Rng};
 
+/// How many keys a delivery holds. Every delivery has this many slots, used
+/// or not, so its size says nothing about how many keys are in it.
 pub const DELIVERY_SLOTS: usize = 32;
 /// One slot: a kind byte, then a 32-byte key.
 pub const SLOT_LEN: usize = 33;
+/// The first byte of a delivery's plaintext.
 pub const DELIVERY_VERSION: u8 = 1;
 
 /// Offset of slot `s` in the plaintext, which starts with the version byte.
@@ -26,15 +29,20 @@ pub const DELIVERY_PLAINTEXT_LEN: usize = 1968;
 
 /// Audience key kinds. The kind is only a label; Veil treats every kind alike.
 pub mod kind {
+    /// An unused slot. No key has this kind.
     pub const UNUSED: u8 = 0;
+    /// A circle: readers the owner chose.
     pub const CIRCLE: u8 = 1;
+    /// An audience an application defines, such as its members.
     pub const APP: u8 = 2;
+    /// A group.
     pub const GROUP: u8 = 3;
 }
 
 /// The audience keys one owner delivers to one reader.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Delivery {
+    /// The keys, at most [`DELIVERY_SLOTS`] of them.
     pub keys: Vec<KeyEntry>,
 }
 
@@ -43,17 +51,23 @@ pub struct Delivery {
 pub struct KeyEntry {
     /// What the key is for: one of the [`kind`] constants other than `UNUSED`.
     pub kind: u8,
+    /// The audience key.
     pub key: [u8; 32],
 }
 
 /// A `<ns>.delivery` record: a [`Delivery`], sealed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryRecord {
+    /// The suite the delivery is sealed under.
     pub suite: SuiteId,
+    /// The sealed slots.
     pub sealed: SealedBox,
 }
 
 impl Delivery {
+    /// The record key of the delivery to the reader who holds `pair_key`. It is
+    /// derived from the pair key, so only the owner and that reader can tell
+    /// whose delivery a record is.
     pub fn rkey(suite: SuiteId, pair_key: &[u8; 32], owner: &Identity) -> String {
         delivery_rkey(suite, pair_key, owner)
     }

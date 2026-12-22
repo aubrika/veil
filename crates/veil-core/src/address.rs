@@ -20,12 +20,15 @@ impl Identity {
     pub fn of_verification_key(suite: SuiteId, vk: &[u8]) -> Self {
         Identity(hash(suite, &[&[suite.byte()], vk]))
     }
+    /// The identity's 48 bytes.
     pub fn as_bytes(&self) -> &[u8; HASH_LEN] {
         &self.0
     }
+    /// The identity as 96 lowercase hex characters.
     pub fn to_hex(&self) -> String {
         hex::encode(self.0)
     }
+    /// Parses 96 hex characters.
     pub fn from_hex(s: &str) -> Result<Self> {
         let v = hex::decode(s).map_err(|_| Error::Malformed("identity"))?;
         Ok(Identity(v.try_into().map_err(|_| Error::Malformed("identity"))?))
@@ -63,11 +66,15 @@ pub fn reader_id_of_bare_key(suite: SuiteId, kem_public_key: &[u8]) -> ReaderId 
 /// under no others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Address {
+    /// The suite the identity belongs to.
     pub suite: SuiteId,
+    /// The Veil's identity.
     pub identity: Identity,
+    /// The DID of a repository that hosts the Veil, if the address gives one.
     pub locator: Option<String>,
 }
 
+/// What every written address starts with.
 pub const ADDRESS_PREFIX: &str = "veil:";
 
 const CHECKSUM_LEN: usize = 4;
@@ -80,6 +87,7 @@ fn checksum(suite: u8, id: &Identity) -> [u8; CHECKSUM_LEN] {
 }
 
 impl Address {
+    /// The address of `identity`, which is an identity of `suite`.
     pub fn new(suite: SuiteId, identity: Identity, locator: Option<String>) -> Self {
         Address { suite, identity, locator }
     }

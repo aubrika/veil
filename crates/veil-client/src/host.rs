@@ -20,12 +20,35 @@ pub trait Host {
 /// `Update` replaces it.
 #[derive(Clone, Debug)]
 pub enum Write {
-    Create { collection: String, rkey: String, value: Value },
-    Update { collection: String, rkey: String, value: Value },
-    Delete { collection: String, rkey: String },
+    /// Writes a record that must not exist yet.
+    Create {
+        /// The collection.
+        collection: String,
+        /// The record key.
+        rkey: String,
+        /// The record, as atproto JSON.
+        value: Value,
+    },
+    /// Replaces a record.
+    Update {
+        /// The collection.
+        collection: String,
+        /// The record key.
+        rkey: String,
+        /// The record, as atproto JSON.
+        value: Value,
+    },
+    /// Deletes a record.
+    Delete {
+        /// The collection.
+        collection: String,
+        /// The record key.
+        rkey: String,
+    },
 }
 
 impl Write {
+    /// The collection the write is to.
     pub fn collection(&self) -> &str {
         match self {
             Write::Create { collection, .. } | Write::Update { collection, .. } | Write::Delete { collection, .. } => {
@@ -33,6 +56,7 @@ impl Write {
             }
         }
     }
+    /// The record key the write is to.
     pub fn rkey(&self) -> &str {
         match self {
             Write::Create { rkey, .. } | Write::Update { rkey, .. } | Write::Delete { rkey, .. } => rkey,
@@ -42,7 +66,10 @@ impl Write {
 
 /// Write access to one repository, with that repository's own credentials.
 pub trait Repo: Host {
+    /// The repository's DID.
     fn did(&self) -> String;
+    /// Stores a blob and returns its reference. The host keeps it only once a
+    /// record refers to it.
     fn upload_blob(&self, bytes: &[u8]) -> Result<BlobRef>;
     /// Returns the CID of the repository's current commit, or `None` if the
     /// repository has no commits yet. A host that cannot answer returns an

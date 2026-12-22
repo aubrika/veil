@@ -51,21 +51,37 @@ pub fn info(label: &str, suite: SuiteId, fields: &[&[u8]]) -> Vec<u8> {
     w.finish()
 }
 
+/// Domain separation labels: the tag at the start of each derivation's
+/// `info`, each checksum's input and each signature's context.
 pub mod label {
+    /// The key, nonce and commitment of a sealed box.
     pub const SEAL: &str = "veil/seal/v1";
+    /// The associated data of a sealed box.
     pub const AAD: &str = "veil/aad/v1";
+    /// A lock, from the keys that open it.
     pub const LOCK: &str = "veil/lock/v1";
+    /// A granted pair key.
     pub const PAIR: &str = "veil/pair/v1";
+    /// A matched pair key.
     pub const MATCHED: &str = "veil/matched/v1";
+    /// The key a delivery is sealed under.
     pub const DELIVERY_KEY: &str = "veil/delivery-key/v1";
+    /// The record key of a delivery.
     pub const DELIVERY_RKEY: &str = "veil/delivery-rkey/v1";
+    /// The HPKE `info` of a grant entry.
     pub const GRANT: &str = "veil/grant/v1";
+    /// The checksum in a written address.
     pub const ADDRESS_CHECKSUM: &str = "veil/address/v1";
+    /// The pointer of a private link.
     pub const LINK_POINTER: &str = "veil/link-pointer/v1";
+    /// The record key of a public link's acknowledgement.
     pub const LINK_ACK_RKEY: &str = "veil/link-ack-rkey/v1";
+    /// The checksum in a written recovery key.
     pub const RECOVERY_CHECKSUM: &str = "veil/recovery/v1";
     /// Context strings for signatures, one per signed object.
     pub const SIG_KEY_RECORD: &str = "veil/key/v1";
+    /// The signature context of a key's statement of its successor.
     pub const SIG_SUCCESSION: &str = "veil/succession/v1";
+    /// The signature context of a head.
     pub const SIG_HEAD: &str = "veil/head/v1";
 }
