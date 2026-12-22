@@ -1774,9 +1774,7 @@ name = "veil-client"
 version = "0.1.0"
 dependencies = [
  "data-encoding",
- "hex",
  "serde_json",
- "sha2",
  "thiserror",
  "ureq",
  "veil-core",
@@ -1790,6 +1788,7 @@ dependencies = [
  "hex",
  "serde_json",
  "veil-core",
+ "veil-tests",
 ]
 
 [[package]]
@@ -1812,6 +1811,19 @@ dependencies = [
  "sha2",
  "subtle",
  "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "veil-tests"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "hex",
+ "serde_json",
+ "sha2",
+ "veil-client",
+ "veil-core",
  "zeroize",
 ]
 

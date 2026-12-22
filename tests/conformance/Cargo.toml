@@ -8,5 +8,6 @@ publish.workspace = true
 
 [dependencies]
 veil-core.workspace = true
+veil-tests.workspace = true
 serde_json.workspace = true
 hex.workspace = true

@@ -1,7 +1,7 @@
 //! Against a real, unmodified reference PDS. Start one with
-//! `integration/pds` (see its README), then:
+//! `tests/pds` (see its README), then:
 //!
-//!   VEIL_PDS_URL=http://localhost:PORT cargo test -p veil-client --test pds -- --ignored --test-threads 1
+//!   VEIL_PDS_URL=http://localhost:PORT cargo test -p veil-tests --test pds -- --ignored --test-threads 1
 
 use veil_client::host::{Host, Repo, Write};
 use veil_client::reader::fetch_reader_key;

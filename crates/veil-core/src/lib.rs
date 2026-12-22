@@ -33,4 +33,4 @@ pub mod suite;
 
 pub use address::{Address, Identity, ReaderId};
 pub use error::{Error, Result};
-pub use rng::{OsRng, Rng, TestRng};
+pub use rng::{OsRng, Rng};

@@ -2,8 +2,8 @@
 
 This is the encoding a second implementation needs, in addition to the
 specification. It describes what the reference implementation does. None of it
-has been reviewed. `conformance/vectors/suite1.json` has worked examples, and
-`conformance/ts/check.ts` is a second implementation of everything here.
+has been reviewed. `tests/vectors/suite1.json` has worked examples, and
+`tests/conformance-ts/check.ts` is a second implementation of everything here.
 
 ## Notation
 

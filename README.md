@@ -11,27 +11,35 @@ into storage only chosen readers can open. This is the **reference build of the
 
 ## Layout
 
+What a client needs:
+
 | Path | What it is |
 |---|---|
 | `crates/veil-core` | Record formats and cryptography for suite 1 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384). No I/O |
-| `crates/veil-client` | Owner and reader flows over any host: an in-memory host (which can be made hostile) and an XRPC host for any PDS |
-| `crates/veil-conformance` | Generates and checks the test vectors |
+| `crates/veil-client` | Owner and reader flows over any host, and an XRPC host for any PDS |
 | `lexicons/dev/example` | The seven record lexicons, under the placeholder namespace `dev.example` |
-| `conformance/vectors/suite1.json` | Suite 1 test vectors |
-| `conformance/ts` | A second, independent check of the vectors in strict TypeScript (noble, panva/hpke) |
-| `integration/pds` | A local reference PDS for the integration test |
 | `docs/FORMATS.md` | Byte-level encodings |
+
+Testing and verification, under `tests/`:
+
+| Path | What it is |
+|---|---|
+| `tests/veil-tests` | Test helpers (a deterministic `TestRng`, an in-memory host that can be made hostile) and the core, flow and real-PDS tests |
+| `tests/conformance` | Generates and checks the test vectors |
+| `tests/vectors/suite1.json` | Suite 1 test vectors |
+| `tests/conformance-ts` | A second, independent check of the vectors in strict TypeScript (noble, panva/hpke) |
+| `tests/pds` | A local reference PDS for the real-PDS tests |
 | `docs/DESIGN-NOTES.md` | Choices made, departures from the specification, open questions |
 
 ## Build and test
 
 ```sh
-cargo test                                                    # unit, flow and vector tests
-cargo run -p veil-conformance -- check conformance/vectors/suite1.json
-(cd conformance/ts && npm install && npm run check)           # independent check (Node 22.18+)
+cargo test                                                # core, flow and vector tests
+cargo run -p veil-conformance -- check tests/vectors/suite1.json
+(cd tests/conformance-ts && npm install && npm run check) # independent check (Node 22.18+)
 ```
 
-To test against a real PDS, see [`integration/pds/README.md`](integration/pds/README.md).
+To test against a real PDS, see [`tests/pds/README.md`](tests/pds/README.md).
 
 ## A sketch of the API
 

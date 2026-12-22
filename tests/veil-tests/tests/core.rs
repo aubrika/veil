@@ -11,6 +11,7 @@ use veil_core::seal::{Part, Position, SealedBox};
 use veil_core::sealed::*;
 use veil_core::suite::*;
 use veil_core::*;
+use veil_tests::TestRng;
 
 fn rng(tag: &str) -> TestRng {
     TestRng::new(tag.as_bytes())

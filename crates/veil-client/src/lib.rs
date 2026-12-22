@@ -4,15 +4,12 @@
 //! atproto records. **Unreviewed reference implementation.**
 //!
 //! - [`host`]: the interface a host must offer, and nothing more.
-//! - [`memory`]: an in-memory host with the reference PDS's limits, and hooks
-//!   to make it withhold, roll back or tamper with records for tests.
 //! - [`xrpc`]: a host reached over atproto XRPC.
 //! - [`owner`]: everything a holder does to their own Veil.
 //! - [`reader`]: opening another holder's Veil.
 
 pub mod error;
 pub mod host;
-pub mod memory;
 pub mod owner;
 pub mod reader;
 pub mod xrpc;
