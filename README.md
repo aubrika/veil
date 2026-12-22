@@ -47,7 +47,7 @@ A test-only second suite (SHA3-384, XChaCha20-Poly1305) checks that this holds:
 
 ```sh
 cargo test -p veil-tests --features swap-read --test swap                   # one build reads two suites
-cargo test -p veil-tests --features swap --test swap --test flows --test review   # every flow on the other suite
+cargo test -p veil-tests --features swap --test swap --test flows --test review --test slots   # every flow on the other suite
 ```
 
 A swap does not move a holder's existing keys or records to the new suite. A
@@ -74,6 +74,21 @@ alice.commit()?;
 let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address), &OpenOptions::default())?;
 ```
 
+One record can hold parts under different locks. The record's own lock is
+outermost, and each nested slot has a lock of its own inside it:
+
+```rust
+use veil_client::{Slot, Slots};
+
+// A profile for members, with a section only the friends circle can open.
+// The record always has four slots, used or not, so its shape says nothing.
+let slots = [Some(Slot { lock: &[KeyRef::Audience(friends)], content: b"for friends" }), None, None, None];
+alice.publish_slotted(&[KeyRef::Audience(members)], b"for members", &Slots { size: 1024, slots: &slots }, &[])?;
+
+// A reader gets the content, and whichever slots their keys open.
+for slot in &opened.records[0].slots { /* slot.index, slot.content */ }
+```
+
 ## What the tests cover
 
 - **Core.** Addresses, sealing and its associated data, locks, grants by trial
@@ -89,6 +104,12 @@ let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address)
   reader and, as the specification says, not by a first-time one), a locator that
   leads to another Veil, a forged head, and a second successor signed with a
   stolen key.
+- **Slots.** One sealed record with parts under different locks: each reader
+  opens the parts their keys allow; from outside it looks like any other
+  record; a reader removed from a circle cannot open the circle's slot
+  afterwards; revoking a reader empties their slot and keeps the record;
+  slots come through a restore; every rewrite replaces every slot; and a slot
+  is bound to its layout, record and position.
 - **Swap.** No algorithm crate is used outside `suite/`; every record written
   carries the active suite; a suite a build lacks is refused; a pinned Veil is
   refused under another suite; with a second

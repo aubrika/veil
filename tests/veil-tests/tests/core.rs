@@ -153,7 +153,7 @@ fn sealed_records_blobs_and_slots() {
     let l2: [u8; 32] = r.array();
     let slots = seal_slots(&pos, 256, &[Some((&l, b"one")), None, Some((&l2, b"three")), None], &mut r).unwrap();
     assert!(slots.iter().all(|s| s.len() == 64 + 256));
-    let opened = open_slots(&pos, &slots, &[l2]);
+    let opened = open_slots(&pos, &slots, &[&l2]);
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0].slot, 2);
     assert_eq!(&opened[0].content[..], b"three");

@@ -22,7 +22,7 @@ use veil_core::lock::{CandidateLock, candidate_locks};
 use veil_core::nsid;
 use veil_core::record::Record;
 use veil_core::seal::{Part, Position};
-use veil_core::sealed::{SealedBlobRef, open_blob, open_content};
+use veil_core::sealed::{Content, SealedBlobRef, open_blob, open_record, open_slots};
 use veil_core::{Address, Identity, ReaderId, SuiteId};
 use zeroize::Zeroizing;
 
@@ -71,12 +71,28 @@ pub enum LockKey {
     Group,
 }
 
+/// A nested slot of a sealed record that this reader could open.
+pub struct OpenedSlot {
+    /// The slot's position in the record. The app that wrote the record
+    /// decides what each position means.
+    pub index: usize,
+    pub content: Zeroizing<Vec<u8>>,
+    /// The keys the slot's lock was built from.
+    pub lock_keys: Vec<LockKey>,
+}
+
 /// A sealed record this reader could open.
 pub struct OpenedRecord {
     pub rkey: String,
     pub content: Zeroizing<Vec<u8>>,
     /// The keys the record's lock was built from.
     pub lock_keys: Vec<LockKey>,
+    /// How many nested slots the record has, used or not. Zero for a record
+    /// without slots.
+    pub slot_count: usize,
+    /// The nested slots this reader's keys open, in order of position. The
+    /// reader cannot tell whether any of the others is in use.
+    pub slots: Vec<OpenedSlot>,
     pub blobs: Vec<SealedBlobRef>,
     /// The suite the record is sealed under.
     pub suite: SuiteId,
@@ -493,16 +509,31 @@ pub fn open_veil(
         };
         let lock = &candidate.lock;
         let pos = Position { suite: s.suite, author: &root, collection: &coll, rkey: &rkey, part: Part::Record };
-        if let Ok(content) = open_content(lock, &pos, &s.sealed) {
-            opened.records.push(OpenedRecord {
-                rkey,
-                content,
-                lock_keys: candidate.key_indices.iter().map(|&i| candidates[i].source.clone()).collect(),
-                blobs: s.blobs,
-                suite: s.suite,
-                lock: lock.clone(),
-            });
-        }
+        let sources = |c: &CandidateLock| c.key_indices.iter().map(|&i| candidates[i].source.clone()).collect();
+        let (content, slot_count, slots) = match open_record(lock, &pos, &s.sealed) {
+            Ok(Content::Plain(content)) => (content, 0, Vec::new()),
+            // Any lock this reader can build may be on a slot, whatever lock
+            // opened the record.
+            Ok(Content::Slotted(slotted)) => {
+                let all: Vec<&[u8; 32]> = locks.iter().map(|c| &*c.lock).collect();
+                let slots = open_slots(&pos, &slotted.slots, &all)
+                    .into_iter()
+                    .map(|o| OpenedSlot { index: o.slot, content: o.content, lock_keys: sources(&locks[o.lock]) })
+                    .collect();
+                (slotted.content, slotted.slots.len(), slots)
+            }
+            Err(_) => continue,
+        };
+        opened.records.push(OpenedRecord {
+            rkey,
+            content,
+            lock_keys: sources(candidate),
+            slot_count,
+            slots,
+            blobs: s.blobs,
+            suite: s.suite,
+            lock: lock.clone(),
+        });
     }
     opened.index = index;
     Ok(opened)

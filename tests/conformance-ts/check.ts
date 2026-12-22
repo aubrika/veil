@@ -30,7 +30,7 @@ interface KeyringJson extends BoxJson {
 }
 interface GrantJson { suite: number; entries: JsonBytes }
 type LinkJson = { veil: string } | { pointer: JsonBytes } | { account: string };
-type PartKind = 'record' | 'blob' | 'slot';
+type PartKind = 'record' | 'blob' | 'slot' | 'slotted';
 interface Part { kind: PartKind; index: number }
 interface KeyRecordExpect { identity: Hex; root: Hex; successions: [Hex, Hex][] }
 interface IndexEntry { collection: string; rkey: string; hash: Hex }
@@ -53,6 +53,10 @@ interface Vectors {
   index: { entries: IndexEntry[]; bytes: Hex; hash: Hex }[];
   delivery_open: { record: BoxJson; owner: Hex; pair_key: Hex; rkey: string; keys: { kind: number; key: Hex }[] }[];
   sealed_open: { record: SealedJson; lock: Hex; author: Hex; rkey: string; content: Hex }[];
+  slotted_open: {
+    record: SealedJson; lock: Hex; author: Hex; rkey: string; content: Hex; slot_count: number; slot_size: number;
+    slots: { index: number; lock: Hex; content: Hex }[];
+  }[];
   keyring_open: { record: KeyringJson; passphrase: string; owner: Hex; keyring_key: Hex; cbor: Hex }[];
   records: { collection: string; record: unknown; canonical: Hex; hash: Hex }[];
 }
@@ -120,7 +124,7 @@ const derive = (key: Uint8Array, salt: Uint8Array): Derived => {
   const o = hkdf(sha384, key, salt, info('veil/seal/v1', []), 76);
   return { key: o.slice(0, 32), nonce: o.slice(32, 44), commitment: o.slice(44, 76) };
 };
-const PART: Record<PartKind, number> = { record: 0, blob: 1, slot: 2 };
+const PART: Record<PartKind, number> = { record: 0, blob: 1, slot: 2, slotted: 3 };
 const aad = (author: Uint8Array, coll: string, rkey: string, part: Part = { kind: 'record', index: 0 }): Uint8Array =>
   Writer.tagged('veil/aad/v1').u8(1).raw(author).str(coll).str(rkey).u8(PART[part.kind]).u32(part.index).done();
 const open = (key: Uint8Array, salt: Uint8Array, commitment: Uint8Array, ct: Uint8Array, ad: Uint8Array): Uint8Array => {
@@ -344,6 +348,41 @@ for (const [i, t] of v.sealed_open.entries()) {
     return [1024, 4096, 16384, 65536].includes(b64(r.ciphertext).length) &&
       eq(unpad(open(unhex(t.lock), b64(r.salt), b64(r.commitment), b64(r.ciphertext), aad(unhex(t.author), `${NS}.sealed`, t.rkey))),
         unhex(t.content));
+  });
+}
+for (const [i, t] of v.slotted_open.entries()) {
+  await check(`slotted_open[${i}]`, async () => {
+    const r = t.record;
+    const author = unhex(t.author);
+    const at = (part: Part): Uint8Array => aad(author, `${NS}.sealed`, t.rkey, part);
+    const outer = (part: Part): Uint8Array =>
+      open(unhex(t.lock), b64(r.salt), b64(r.commitment), b64(r.ciphertext), at(part));
+    // A record with slots is sealed as part 3, so the plain layout (part 0)
+    // does not open it.
+    if (!(await fails(() => outer({ kind: 'record', index: 0 })))) return false;
+    // body = u8(count) ‖ u32(slot size) ‖ count × slot ‖ content
+    const body = unpad(outer({ kind: 'slotted', index: 0 }));
+    const count = body[0] ?? 0;
+    const size = new DataView(body.buffer, body.byteOffset, body.byteLength).getUint32(1);
+    if (count !== t.slot_count || size !== t.slot_size) return false;
+    // A slot is salt(32) ‖ commitment(32) ‖ ciphertext(size), sealed as part 2.
+    const slot = (index: number, lock: Uint8Array): Uint8Array => {
+      const s = body.slice(5 + index * (64 + size), 5 + (index + 1) * (64 + size));
+      return unpad(open(lock, s.slice(0, 32), s.slice(32, 64), s.slice(64), at({ kind: 'slot', index })));
+    };
+    if (!eq(body.slice(5 + count * (64 + size)), unhex(t.content))) return false;
+    // Each listed slot opens with its lock, and no slot opens with another's.
+    for (let index = 0; index < count; index++) {
+      for (const l of t.slots) {
+        const used = t.slots.find((u) => u.index === index);
+        if (used !== undefined && used.lock === l.lock) {
+          if (!eq(slot(index, unhex(l.lock)), unhex(used.content))) return false;
+        } else if (!(await fails(() => slot(index, unhex(l.lock))))) {
+          return false;
+        }
+      }
+    }
+    return true;
   });
 }
 for (const [i, t] of v.keyring_open.entries()) {

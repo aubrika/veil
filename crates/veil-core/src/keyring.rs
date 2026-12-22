@@ -150,6 +150,21 @@ pub struct LockPart {
 pub struct CatalogEntry {
     pub rkey: String,
     pub lock: Vec<LockPart>,
+    /// The record's nested slots, if it has any, so that each can be sealed
+    /// again after one of its keys is replaced. Left out of the CBOR for a
+    /// record without slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<CatalogSlots>,
+}
+
+/// How the nested slots of one of the holder's sealed records are locked.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
+pub struct CatalogSlots {
+    /// The ciphertext length of every slot.
+    pub size: u32,
+    /// One entry per slot, in order: the lock of a used slot, `None` for an
+    /// unused one.
+    pub locks: Vec<Option<Vec<LockPart>>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
