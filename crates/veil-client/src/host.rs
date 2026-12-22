@@ -42,7 +42,10 @@ impl Write {
 pub trait Repo: Host {
     fn did(&self) -> String;
     fn upload_blob(&self, bytes: &[u8]) -> Result<BlobRef>;
-    /// The CID of the repository's current commit.
+    /// Returns the CID of the repository's current commit, or `None` if the
+    /// repository has no commits yet. A host that cannot answer returns an
+    /// error, never `None`, because the owner writes without `swapCommit`
+    /// when there is no commit to swap.
     fn latest_commit(&self) -> Result<Option<String>>;
     /// Applies every write or none. Fails with `Conflict` if `swap_commit` is
     /// given and is no longer the current commit.
