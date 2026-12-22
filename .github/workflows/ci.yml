@@ -43,3 +43,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The real-PDS tests are #[ignore]d; they need a running PDS (see tests/pds).
       - run: cargo test --workspace --locked
+
+  conformance-ts:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tests/conformance-ts
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tests/conformance-ts/package-lock.json
+      - run: npm ci
+      # Typechecks under strict mode, then checks every test vector.
+      - run: npm run check
