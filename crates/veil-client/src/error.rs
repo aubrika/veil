@@ -23,6 +23,13 @@ pub enum ClientError {
          load the newer keyring, or use `Owner::load_stale` and `finish_restore`"
     )]
     StaleKeyring { keyring: u64, head: u64 },
+    /// A Veil this reader has opened before is now served with a key record
+    /// of another suite. The suite byte is hashed into the identity, so a
+    /// Veil cannot change suite and keep its identity. A key record of
+    /// another suite that hashes to the pinned identity is a forgery made
+    /// under that other suite's hash.
+    #[error("this Veil was pinned under suite {pinned} and is now served under suite {served}")]
+    SuiteChanged { pinned: u8, served: u8 },
     /// The Veil was restored or loaded from a keyring that may be old, and
     /// `finish_restore` has not run yet.
     #[error("confirm the audiences and call `finish_restore` before writing to this Veil")]

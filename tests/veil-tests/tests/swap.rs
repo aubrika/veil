@@ -180,6 +180,33 @@ fn a_suite_this_build_lacks_is_refused() {
     }
 }
 
+/// A reader pins a Veil's suite with its identity, and refuses the Veil under
+/// any other. The suite byte is hashed into the identity, so only a forgery
+/// under another suite's hash could present the same identity there.
+#[test]
+fn a_pinned_veil_is_refused_under_another_suite() {
+    let host = MemoryHost::new();
+    let (a, mut b, _) = veil_with_a_reader(&host);
+    open(&host, &mut b, Target::Address(a.address())).unwrap();
+    let (keyring, _) = b.reader_parts();
+    assert_eq!(keyring.veil(&a.identity()).unwrap().suite, Some(SUITE.byte()));
+
+    // As if the Veil had been pinned under another suite than it is served
+    // under now.
+    let elsewhere = SUITE.byte() ^ 0x40;
+    keyring.veil_mut(&a.identity()).suite = Some(elsewhere);
+    match open(&host, &mut b, Target::Address(a.address())) {
+        Err(ClientError::SuiteChanged { pinned, served }) => assert_eq!((pinned, served), (elsewhere, SUITE.byte())),
+        other => panic!("expected SuiteChanged, got {:?}", other.err()),
+    }
+
+    // An entry from before the suite was recorded is pinned at the next visit.
+    let (keyring, _) = b.reader_parts();
+    keyring.veil_mut(&a.identity()).suite = None;
+    open(&host, &mut b, Target::Address(a.address())).unwrap();
+    assert_eq!(b.keyring().veil(&a.identity()).unwrap().suite, Some(SUITE.byte()));
+}
+
 // ------------------------------------------------ two suites in one build
 
 #[cfg(feature = "swap-read")]

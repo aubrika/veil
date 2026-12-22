@@ -61,6 +61,13 @@ The suite byte is hashed into the identity and written into every `info`,
 every associated data and every signed message. Nothing made under one suite
 verifies or opens under another.
 
+A reader records the suite of a Veil's key record when it first opens the
+Veil, and from then on refuses that Veil under any other suite. A Veil cannot
+change suite and keep its identity, so a key record of another suite that
+hashes to a pinned identity can only be a forgery under that suite's hash.
+An address does not carry a suite byte yet, so a first visit has nothing to
+compare with.
+
 ## Keys and identities
 
 | Item | Encoding |

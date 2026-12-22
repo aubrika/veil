@@ -166,6 +166,11 @@ pub struct VeilEntry {
     pub locators: Vec<String>,
     /// False if first reached through a bare DID (trust on first use).
     pub verified: bool,
+    /// The suite byte of that Veil's key record when it was last opened: the
+    /// suite is pinned with the identity. `None` until the Veil has been
+    /// opened, and left out of the CBOR then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite: Option<u8>,
     pub key_seq: u64,
     pub head_counter: u64,
     /// That owner's pair keys for this holder.
@@ -253,6 +258,7 @@ impl Keyring {
             identity: Bytes(id.0),
             locators: vec![],
             verified: true,
+            suite: None,
             key_seq: 0,
             head_counter: 0,
             pair_keys: vec![],

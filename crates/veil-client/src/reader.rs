@@ -253,8 +253,9 @@ fn covered(
 ///
 /// Returns an error if the key record or head is missing, if the key record
 /// does not lead from the expected identity ([`ClientError::WrongVeil`]), if
-/// it shows a succession that conflicts with one already pinned, or if the key
-/// record or head is older than one seen before. Records the host withholds,
+/// it shows a succession that conflicts with one already pinned, if the key
+/// record or head is older than one seen before, if the head is of another
+/// suite than the key record, or if the suite differs from the one pinned. Records the host withholds,
 /// or serves without the index covering them, are reported in [`Opened`]
 /// rather than as errors.
 pub fn open_veil(
@@ -311,6 +312,12 @@ pub fn open_veil(
     // The keyring entry that the rest of this function reads and updates.
     let pinned = entry.unwrap_or(expected);
     if let Some(known) = keyring.veil(&pinned) {
+        // The suite is pinned with the identity.
+        if let Some(pinned_suite) = known.suite
+            && pinned_suite != kr.suite.byte()
+        {
+            return Err(ClientError::SuiteChanged { pinned: pinned_suite, served: kr.suite.byte() });
+        }
         // Two different successors of one identity: stop and warn.
         for new in &checked.successions {
             if known.successions.iter().any(|s| s.from.0 == new.from.0 && s.to.0 != new.to.0) {
@@ -349,6 +356,7 @@ pub fn open_veil(
             }
         }
         e.verified = verified;
+        e.suite = Some(suite.byte());
         e.key_seq = kr.seq;
         e.locators.retain(|l| *l != did);
         e.locators.push(did.clone());

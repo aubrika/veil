@@ -90,7 +90,8 @@ let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address)
   leads to another Veil, a forged head, and a second successor signed with a
   stolen key.
 - **Swap.** No algorithm crate is used outside `suite/`; every record written
-  carries the active suite; a suite a build lacks is refused; with a second
+  carries the active suite; a suite a build lacks is refused; a pinned Veil is
+  refused under another suite; with a second
   suite compiled in, each suite opens only its own ciphertexts, a reader opens
   one Veil's records of two suites, and a head of another suite than its key
   record is refused; and every flow and review test passes with the second
