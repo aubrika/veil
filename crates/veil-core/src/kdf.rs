@@ -1,39 +1,50 @@
-//! SHA-384 and HKDF-SHA384, with Veil's labels.
+//! Hashing and key derivation, with Veil's labels.
 //!
 //! Every derivation's `info` starts with a label of the form `veil/<use>/v1`
-//! followed by the suite byte, so no two uses can produce the same key.
+//! followed by the suite byte, so no two uses can produce the same key, and
+//! no two suites can either.
+//!
+//! The algorithms are the suite's: see [`crate::suite::fusebox`].
 
 use crate::codec::Writer;
-use crate::suite::HASH_LEN;
-use hkdf::Hkdf;
-use sha2::{Digest, Sha384};
+use crate::suite::{HASH_LEN, HashAlg, KEY_LEN, KdfAlg, Suite, SuiteId, fusebox, with_suite};
 
-/// SHA-384 of the concatenation of `parts`.
-pub fn sha384(parts: &[&[u8]]) -> [u8; HASH_LEN] {
-    let mut h = Sha384::new();
-    for p in parts {
-        h.update(p);
-    }
-    h.finalize().into()
+/// The suite's hash of the concatenation of `parts`.
+pub fn hash(suite: SuiteId, parts: &[&[u8]]) -> [u8; HASH_LEN] {
+    with_suite!(suite, S => hash_with::<<S as Suite>::Hash>(parts))
 }
 
-/// HKDF-SHA384 (RFC 5869). `salt = None` means the RFC's default salt.
-pub fn hkdf(salt: Option<&[u8]>, ikm: &[u8], info: &[u8], out: &mut [u8]) {
-    Hkdf::<Sha384>::new(salt, ikm).expand(info, out).expect("HKDF output length within limit");
+/// The hash of the formats that carry no suite byte (see
+/// [`fusebox::FormatHash`]).
+pub fn format_hash(parts: &[&[u8]]) -> [u8; HASH_LEN] {
+    hash_with::<fusebox::FormatHash>(parts)
 }
 
-/// HKDF-SHA384 with a 32-byte output.
-pub fn hkdf32(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> [u8; 32] {
-    let mut o = [0u8; 32];
-    hkdf(salt, ikm, info, &mut o);
+fn hash_with<H: HashAlg>(parts: &[&[u8]]) -> [u8; HASH_LEN] {
+    let mut out = [0u8; HASH_LEN];
+    // The fusebox checks at compile time that every hash it names gives
+    // exactly `HASH_LEN` bytes, so this never panics.
+    out.copy_from_slice(H::hash(parts).as_ref());
+    out
+}
+
+/// The suite's key derivation function. `salt = None` means its default salt.
+pub fn kdf(suite: SuiteId, salt: Option<&[u8]>, ikm: &[u8], info: &[u8], out: &mut [u8]) {
+    with_suite!(suite, S => <<S as Suite>::Kdf as KdfAlg>::derive(salt, ikm, info, out))
+}
+
+/// [`kdf`] with a 32-byte output: one symmetric key.
+pub fn kdf_key(suite: SuiteId, salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> [u8; KEY_LEN] {
+    let mut o = [0u8; KEY_LEN];
+    kdf(suite, salt, ikm, info, &mut o);
     o
 }
 
 /// `info` for a derivation: the label (length-prefixed), the suite byte, then
 /// the given context fields, each length-prefixed.
-pub fn info(label: &str, suite: u8, fields: &[&[u8]]) -> Vec<u8> {
+pub fn info(label: &str, suite: SuiteId, fields: &[&[u8]]) -> Vec<u8> {
     let mut w = Writer::tagged(label);
-    w.u8(suite);
+    w.u8(suite.byte());
     for f in fields {
         w.bytes(f);
     }
@@ -51,7 +62,9 @@ pub mod label {
     pub const GRANT: &str = "veil/grant/v1";
     pub const ADDRESS_CHECKSUM: &str = "veil/address/v1";
     pub const LINK_POINTER: &str = "veil/link-pointer/v1";
-    /// ML-DSA context strings (FIPS 204 `ctx`), one per signed object.
+    pub const LINK_ACK_RKEY: &str = "veil/link-ack-rkey/v1";
+    pub const RECOVERY_CHECKSUM: &str = "veil/recovery/v1";
+    /// Context strings for signatures, one per signed object.
     pub const SIG_KEY_RECORD: &str = "veil/key/v1";
     pub const SIG_SUCCESSION: &str = "veil/succession/v1";
     pub const SIG_HEAD: &str = "veil/head/v1";

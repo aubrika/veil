@@ -1,12 +1,12 @@
 //! Locks: one, two or three audience keys hashed together.
 //!
-//! lock = HKDF-SHA384(ikm = keys in ascending byte order, concatenated,
-//!                    info = "veil/lock/v1" || suite || count)
+//! lock = KDF(ikm = keys in ascending byte order, concatenated,
+//!            info = "veil/lock/v1" || suite || count)
 //! A reader who holds every key in a lock can rebuild it. A reader who holds
 //! only some cannot, and cannot tell which keys it needs.
 
-use crate::kdf::{hkdf32, info, label};
-use crate::suite::KEY_LEN;
+use crate::kdf::{info, kdf_key, label};
+use crate::suite::{KEY_LEN, SuiteId};
 use crate::{Error, Result};
 use zeroize::Zeroizing;
 
@@ -16,7 +16,7 @@ pub type Key = [u8; KEY_LEN];
 
 /// Builds the lock for `keys`, in any order. Fails with `BadLock` unless there
 /// are 1 to 3 keys and no two are equal.
-pub fn lock(suite: u8, keys: &[&Key]) -> Result<Zeroizing<Key>> {
+pub fn lock(suite: SuiteId, keys: &[&Key]) -> Result<Zeroizing<Key>> {
     if keys.is_empty() || keys.len() > MAX_KEYS_PER_LOCK {
         return Err(Error::BadLock);
     }
@@ -31,7 +31,7 @@ pub fn lock(suite: u8, keys: &[&Key]) -> Result<Zeroizing<Key>> {
     }
     let count = sorted.len() as u8;
     let info = info(label::LOCK, suite, &[&[count]]);
-    Ok(Zeroizing::new(hkdf32(None, &ikm, &info)))
+    Ok(Zeroizing::new(kdf_key(suite, None, &ikm, &info)))
 }
 
 /// A lock that some subset of a reader's keys could have built.
@@ -44,7 +44,7 @@ pub struct CandidateLock {
 
 /// Every lock buildable from `keys`: all subsets of size 1 to 3. For n keys
 /// that is n + C(n,2) + C(n,3); 5,488 for n = 32.
-pub fn candidate_locks(suite: u8, keys: &[Key]) -> Vec<CandidateLock> {
+pub fn candidate_locks(suite: SuiteId, keys: &[Key]) -> Vec<CandidateLock> {
     let n = keys.len();
     let mut out = Vec::new();
     for i in 0..n {
@@ -61,7 +61,7 @@ pub fn candidate_locks(suite: u8, keys: &[Key]) -> Vec<CandidateLock> {
 
 /// Adds the lock built from `keys[idx]` to `out`. A subset containing two
 /// equal keys has no lock, so it is skipped.
-fn push(out: &mut Vec<CandidateLock>, suite: u8, keys: &[Key], idx: Vec<usize>) {
+fn push(out: &mut Vec<CandidateLock>, suite: SuiteId, keys: &[Key], idx: Vec<usize>) {
     let refs: Vec<&Key> = idx.iter().map(|&i| &keys[i]).collect();
     if let Ok(l) = lock(suite, &refs) {
         out.push(CandidateLock { key_indices: idx, lock: l });

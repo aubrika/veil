@@ -1,15 +1,19 @@
 //! The signed head and the index.
 //!
 //! The index is a blob listing every Veil record except the head: collection,
-//! record key and SHA-384 of the record's canonical bytes, sorted. The head
+//! record key and hash of the record's canonical bytes, sorted. The head
 //! carries the suite, the identity, a counter that only rises, the locator of
-//! the home repository and the SHA-384 of the index, signed with ML-DSA-87.
+//! the home repository and the hash of the index, and is signed.
+//!
+//! Every hash here is the hash of the head's suite, whatever suite byte a
+//! listed record carries itself. What the head's signature covers is then
+//! never weaker than the head's own suite.
 
 use crate::codec::{Reader, Writer};
-use crate::kdf::{label, sha384};
+use crate::kdf::{hash, label};
 use crate::keys::{SigningKey, VerificationKey};
 use crate::sealed::BlobRef;
-use crate::suite::*;
+use crate::suite::{HASH_LEN, SUITE, SuiteId};
 use crate::{Error, Identity, Result, Rng};
 use std::collections::BTreeMap;
 
@@ -62,8 +66,9 @@ impl Index {
         Ok(Index { entries })
     }
 
-    pub fn hash(&self) -> [u8; HASH_LEN] {
-        sha384(&[&self.to_bytes()])
+    /// The index hash a head of `suite` signs.
+    pub fn hash(&self, suite: SuiteId) -> [u8; HASH_LEN] {
+        hash(suite, &[&self.to_bytes()])
     }
 
     pub fn put(&mut self, collection: &str, rkey: &str, record_hash: [u8; HASH_LEN]) {
@@ -87,7 +92,7 @@ impl Index {
 /// A `<ns>.head` record: the signed statement of what the Veil holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Head {
-    pub suite: u8,
+    pub suite: SuiteId,
     pub identity: Identity,
     pub counter: u64,
     pub locator: String,
@@ -100,7 +105,7 @@ pub struct Head {
 impl Head {
     fn signed_bytes(&self) -> Vec<u8> {
         let mut w = Writer::tagged("veil/head/v1");
-        w.u8(self.suite).raw(&self.identity.0).u64(self.counter).str(&self.locator).raw(&self.index_hash);
+        w.u8(self.suite.byte()).raw(&self.identity.0).u64(self.counter).str(&self.locator).raw(&self.index_hash);
         w.finish()
     }
 
@@ -122,11 +127,11 @@ impl Head {
         rng: &mut impl Rng,
     ) -> Self {
         let mut h = Head {
-            suite: SUITE_1,
+            suite: SUITE,
             identity: sk.identity(),
             counter,
             locator: locator.to_string(),
-            index_hash: index.hash(),
+            index_hash: index.hash(SUITE),
             index_blob,
             signature: Vec::new(),
         };
@@ -137,11 +142,10 @@ impl Head {
     /// Steps 1 and 2 of checking: the signature against the verification key
     /// of the pinned identity, and the counter against the highest seen.
     pub fn verify(&self, vk: &VerificationKey, highest_seen: u64) -> Result<()> {
-        check(self.suite)?;
-        if vk.identity() != self.identity {
+        if vk.identity(self.suite) != self.identity {
             return Err(Error::IdentityMismatch);
         }
-        vk.verify(label::SIG_HEAD, &self.signed_bytes(), &self.signature)?;
+        vk.verify(self.suite, label::SIG_HEAD, &self.signed_bytes(), &self.signature)?;
         if self.counter < highest_seen {
             return Err(Error::Rollback { got: self.counter, seen: highest_seen });
         }
@@ -150,7 +154,7 @@ impl Head {
 
     /// Step 3: the fetched index must hash to the signed value.
     pub fn check_index(&self, index_bytes: &[u8]) -> Result<Index> {
-        if sha384(&[index_bytes]) != self.index_hash {
+        if hash(self.suite, &[index_bytes]) != self.index_hash {
             return Err(Error::IndexMismatch);
         }
         Index::from_bytes(index_bytes)

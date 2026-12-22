@@ -1,50 +1,75 @@
 //! One key, one ciphertext.
 //!
-//! AES-256-GCM has a 96-bit nonce and is not key-committing. Veil never
-//! encrypts twice under the same key: for every ciphertext, HKDF takes the
-//! protecting key and a fresh 32-byte salt and derives an encryption key, a
-//! nonce and a 32-byte commitment. Salt and commitment are stored in the
-//! clear. A reader compares the commitment before decrypting, which also tells
-//! the reader which of their keys opens a record.
+//! An AEAD's nonce is short, and most AEADs are not key-committing. Veil never
+//! encrypts twice under the same key: for every ciphertext, the suite's KDF
+//! takes the protecting key and a fresh 32-byte salt and derives an encryption
+//! key, a nonce and a 32-byte commitment. Salt and commitment are stored in
+//! the clear. A reader compares the commitment before decrypting, which also
+//! tells the reader which of their keys opens a record.
 
 use crate::codec::Writer;
-use crate::kdf::{hkdf, info, label};
-use crate::suite::*;
+use crate::kdf::{info, label};
+use crate::suite::{
+    AeadAlg, COMMITMENT_LEN, KEY_LEN, KdfAlg, MAX_AEAD_KEY_LEN, MAX_AEAD_NONCE_LEN, SALT_LEN, Suite, SuiteId, TAG_LEN,
+    with_suite,
+};
 use crate::{Error, Identity, Result, Rng};
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
-
-/// AES-256-GCM nonce length.
-const NONCE_LEN: usize = 12;
 
 /// The length prefix [`pad`] writes before the content.
 pub const LENGTH_PREFIX_LEN: usize = size_of::<u32>();
 
-/// Everything derived from one protecting key and one salt.
+/// Everything derived from one protecting key and one salt: one KDF output,
+/// split in this order: key, nonce, commitment.
 struct Derived {
-    key: Zeroizing<[u8; KEY_LEN]>,
-    nonce: [u8; NONCE_LEN],
-    commitment: [u8; COMMITMENT_LEN],
+    /// Sized for the longest key and nonce a suite may have (the fusebox
+    /// checks each suite against these limits), so nothing is allocated.
+    okm: Zeroizing<[u8; MAX_AEAD_KEY_LEN + MAX_AEAD_NONCE_LEN + COMMITMENT_LEN]>,
+    key_len: usize,
+    nonce_len: usize,
 }
 
-fn derive(suite: u8, protecting_key: &[u8; KEY_LEN], salt: &[u8; SALT_LEN]) -> Derived {
-    // One HKDF output, split in this order: key, nonce, commitment.
-    let mut okm = Zeroizing::new([0u8; KEY_LEN + NONCE_LEN + COMMITMENT_LEN]);
-    hkdf(Some(salt), protecting_key, &info(label::SEAL, suite, &[]), &mut okm[..]);
-    let (key_bytes, rest) = okm.split_at(KEY_LEN);
-    let (nonce, commitment) = rest.split_at(NONCE_LEN);
-    let mut key = Zeroizing::new([0u8; KEY_LEN]);
-    key.copy_from_slice(key_bytes);
-    // unwrap(): `split_at` gave slices of exactly these lengths.
-    Derived { key, nonce: nonce.try_into().unwrap(), commitment: commitment.try_into().unwrap() }
+impl Derived {
+    fn key(&self) -> &[u8] {
+        &self.okm[..self.key_len]
+    }
+    fn nonce(&self) -> &[u8] {
+        &self.okm[self.key_len..self.key_len + self.nonce_len]
+    }
+    fn commitment(&self) -> [u8; COMMITMENT_LEN] {
+        let start = self.key_len + self.nonce_len;
+        // unwrap(): the range is exactly COMMITMENT_LEN bytes.
+        self.okm[start..start + COMMITMENT_LEN].try_into().unwrap()
+    }
+}
+
+fn derive<S: Suite>(protecting_key: &[u8; KEY_LEN], salt: &[u8; SALT_LEN]) -> Derived {
+    let (key_len, nonce_len) = (S::Aead::KEY_LEN, S::Aead::NONCE_LEN);
+    let mut okm = Zeroizing::new([0u8; MAX_AEAD_KEY_LEN + MAX_AEAD_NONCE_LEN + COMMITMENT_LEN]);
+    let info = info(label::SEAL, SuiteId::of::<S>(), &[]);
+    S::Kdf::derive(Some(salt), protecting_key, &info, &mut okm[..key_len + nonce_len + COMMITMENT_LEN]);
+    Derived { okm, key_len, nonce_len }
+}
+
+fn seal_in<S: Suite>(key: &[u8; KEY_LEN], salt: &[u8; SALT_LEN], aad: &[u8], plaintext: &[u8]) -> SealedBox {
+    let d = derive::<S>(key, salt);
+    let ciphertext = S::Aead::seal(d.key(), d.nonce(), aad, plaintext);
+    SealedBox { salt: *salt, commitment: d.commitment(), ciphertext }
+}
+
+fn open_in<S: Suite>(sealed: &SealedBox, key: &[u8; KEY_LEN], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let d = derive::<S>(key, &sealed.salt);
+    if !bool::from(d.commitment().ct_eq(&sealed.commitment)) {
+        return Err(Error::Decrypt);
+    }
+    S::Aead::open(d.key(), d.nonce(), aad, &sealed.ciphertext).map(Zeroizing::new)
 }
 
 /// The commitment a key would produce for a salt. Readers use it to pick the
 /// key that opens a ciphertext, without attempting decryption.
-pub fn commitment(suite: u8, key: &[u8; KEY_LEN], salt: &[u8; SALT_LEN]) -> [u8; COMMITMENT_LEN] {
-    derive(suite, key, salt).commitment
+pub fn commitment(suite: SuiteId, key: &[u8; KEY_LEN], salt: &[u8; SALT_LEN]) -> [u8; COMMITMENT_LEN] {
+    with_suite!(suite, S => derive::<S>(key, salt).commitment())
 }
 
 /// Salt, commitment and ciphertext (with tag): one sealed object.
@@ -57,40 +82,31 @@ pub struct SealedBox {
 
 impl SealedBox {
     /// Seals `plaintext` under `key` with a fresh random salt.
-    pub fn seal(suite: u8, key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8], rng: &mut impl Rng) -> Self {
+    pub fn seal(suite: SuiteId, key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8], rng: &mut impl Rng) -> Self {
         let salt = rng.array();
         Self::seal_with_salt(suite, key, &salt, aad, plaintext)
     }
 
     /// Deterministic given the salt; exposed for test vectors. The salt must be
     /// fresh and random in real use.
-    pub fn seal_with_salt(suite: u8, key: &[u8; KEY_LEN], salt: &[u8; SALT_LEN], aad: &[u8], plaintext: &[u8]) -> Self {
-        let d = derive(suite, key, salt);
-        // unwrap(): the derived key is exactly 32 bytes, which AES-256 takes.
-        let ciphertext = Aes256Gcm::new_from_slice(&d.key[..])
-            .unwrap()
-            .encrypt(&Nonce::from(d.nonce), Payload { msg: plaintext, aad })
-            .expect("AES-GCM encryption of a bounded message");
-        SealedBox { salt: *salt, commitment: d.commitment, ciphertext }
+    pub fn seal_with_salt(
+        suite: SuiteId,
+        key: &[u8; KEY_LEN],
+        salt: &[u8; SALT_LEN],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Self {
+        with_suite!(suite, S => seal_in::<S>(key, salt, aad, plaintext))
     }
 
     /// True if `key` is the key this box was sealed under (constant time).
-    pub fn matches(&self, suite: u8, key: &[u8; KEY_LEN]) -> bool {
+    pub fn matches(&self, suite: SuiteId, key: &[u8; KEY_LEN]) -> bool {
         bool::from(commitment(suite, key, &self.salt).ct_eq(&self.commitment))
     }
 
     /// Compares the commitment first and decrypts only on a match.
-    pub fn open(&self, suite: u8, key: &[u8; KEY_LEN], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-        let d = derive(suite, key, &self.salt);
-        if !bool::from(d.commitment.ct_eq(&self.commitment)) {
-            return Err(Error::Decrypt);
-        }
-        // unwrap(): as in `seal_with_salt`.
-        Aes256Gcm::new_from_slice(&d.key[..])
-            .unwrap()
-            .decrypt(&Nonce::from(d.nonce), Payload { msg: &self.ciphertext, aad })
-            .map(Zeroizing::new)
-            .map_err(|_| Error::Decrypt)
+    pub fn open(&self, suite: SuiteId, key: &[u8; KEY_LEN], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        with_suite!(suite, S => open_in::<S>(self, key, aad))
     }
 
     /// salt || commitment || ciphertext, for boxes nested inside plaintext.
@@ -122,7 +138,7 @@ impl SealedBox {
 /// cannot be moved to another Veil, record type, record or slot.
 #[derive(Clone, Debug)]
 pub struct Position<'a> {
-    pub suite: u8,
+    pub suite: SuiteId,
     pub author: &'a Identity,
     pub collection: &'a str,
     pub rkey: &'a str,
@@ -144,7 +160,7 @@ impl Position<'_> {
     /// The associated data for a ciphertext at this position.
     pub fn aad(&self) -> Vec<u8> {
         let mut w = Writer::tagged(label::AAD);
-        w.u8(self.suite).raw(&self.author.0).str(self.collection).str(self.rkey);
+        w.u8(self.suite.byte()).raw(&self.author.0).str(self.collection).str(self.rkey);
         match self.part {
             Part::Record => w.u8(0).u32(0),
             Part::Blob(i) => w.u8(1).u32(i),

@@ -89,7 +89,7 @@ fn grants_by_trial_decryption() {
     // the context binds the identities: the right key with a wrong owner fails
     assert!(open_entry(SUITE_1, &e, &alice, &bob_id, &alice_sk.identity()).is_err());
     let mut page = GrantPage::random(SUITE_1, &mut r);
-    page.set_entry(11, &e);
+    page.set_entry(11, &e).unwrap();
     let (slot, got) = page.find(&alice, &owner, &alice_sk.identity()).unwrap();
     assert_eq!((slot, *got), (11, pk));
     assert!(page.find(&bob, &owner, &bob_id).is_none());
@@ -280,6 +280,6 @@ fn json_round_trip_all_records() {
         let s = serde_json::to_string(&j).unwrap();
         let back = Record::from_json(&rec.collection(), &serde_json::from_str(&s).unwrap()).unwrap();
         assert_eq!(back, rec);
-        assert_eq!(back.hash(), rec.hash());
+        assert_eq!(back.hash(SUITE_1), rec.hash(SUITE_1));
     }
 }

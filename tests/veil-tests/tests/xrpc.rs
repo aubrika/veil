@@ -3,6 +3,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::thread;
+use veil_client::ClientError;
 use veil_client::host::Repo;
 use veil_client::xrpc::XrpcHost;
 
@@ -62,4 +63,28 @@ fn latest_commit_returns_the_cid() {
     let url = fake_pds(vec![(200, SESSION), (200, r#"{"cid":"bafyfake","rev":"3k"}"#)]);
     let repo = XrpcHost::new(&url).login("fake", "fake").unwrap();
     assert_eq!(repo.latest_commit().unwrap().as_deref(), Some("bafyfake"));
+}
+
+#[test]
+fn apply_writes_returns_the_commit_the_write_made() {
+    let answer = r#"{"commit":{"cid":"bafynew","rev":"3l"},"results":[]}"#;
+    let url = fake_pds(vec![(200, SESSION), (200, answer)]);
+    let repo = XrpcHost::new(&url).login("fake", "fake").unwrap();
+    // The owner sends this commit as the next write's `swapCommit`.
+    assert_eq!(repo.apply_writes(&[], None).unwrap().as_deref(), Some("bafynew"));
+}
+
+#[test]
+fn apply_writes_reports_no_commit_if_the_answer_names_none() {
+    let url = fake_pds(vec![(200, SESSION), (200, r#"{"results":[]}"#)]);
+    let repo = XrpcHost::new(&url).login("fake", "fake").unwrap();
+    // The owner then asks for the latest commit, as it did before.
+    assert_eq!(repo.apply_writes(&[], None).unwrap(), None);
+}
+
+#[test]
+fn apply_writes_reports_another_writer_as_a_conflict() {
+    let url = fake_pds(vec![(200, SESSION), (400, r#"{"error":"InvalidSwap","message":"x"}"#)]);
+    let repo = XrpcHost::new(&url).login("fake", "fake").unwrap();
+    assert!(matches!(repo.apply_writes(&[], Some("bafyold")), Err(ClientError::Conflict)));
 }

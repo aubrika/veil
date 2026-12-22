@@ -5,7 +5,7 @@
 //! pointer is an unverified claim.
 
 use crate::codec::{Reader, Writer};
-use crate::kdf::{label, sha384};
+use crate::kdf::{format_hash, label};
 use crate::{Identity, Result, Rng};
 
 /// A `<ns>.link` record. Exactly one field is set:
@@ -35,7 +35,7 @@ impl LinkRecord {
 /// The value of a private pointer: SHA-384 of the Veil's identity and the
 /// random value kept in the matching [`PrivateAck`].
 pub fn private_pointer(identity: &Identity, nonce: &[u8; 32]) -> [u8; 48] {
-    sha384(&[label::LINK_POINTER.as_bytes(), &identity.0, nonce])
+    format_hash(&[label::LINK_POINTER.as_bytes(), &identity.0, nonce])
 }
 
 /// Plaintext of a private acknowledgement: a sealed record, under a circle's

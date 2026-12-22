@@ -366,7 +366,7 @@ fn restore_from_passphrase_and_multi_device() {
     let stale = a2.keyring().clone();
     a2.publish(&[KeyRef::Audience(summary[0].id)], b"newer", &[]).unwrap();
     a2.commit().unwrap();
-    let store = KeyringStore::from_repo(&host.repo("did:plc:a"), b"pass").unwrap();
+    let store = KeyringStore::from_repo(&host.repo("did:plc:a"), &identity, b"pass").unwrap();
     let a3 = Owner::load(host.repo("did:plc:a"), OsRng, stale, store).unwrap();
     assert_eq!(a3.keyring().counter, a2.keyring().counter);
     // A holder never accepts a head older than its keyring.

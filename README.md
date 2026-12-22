@@ -10,7 +10,8 @@ What a client needs:
 
 | Path | What it is |
 |---|---|
-| `crates/veil-core` | Record formats and cryptography for suite 1 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384). No I/O |
+| `crates/veil-core` | Record formats and cryptography. No I/O |
+| `crates/veil-core/src/suite` | The only directory that names an algorithm. `fusebox.rs` defines suite 1 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384) and picks the suite a build writes |
 | `crates/veil-client` | Owner and reader flows over any host, and an XRPC host for any PDS |
 | `lexicons` | The seven record lexicons, under the placeholder namespace `dev.example` |
 | `docs/FORMATS.md` | Byte-level encodings |
@@ -34,6 +35,25 @@ cargo run -p veil-conformance -- check tests/vectors/suite1.json
 ```
 
 To test against a real PDS, see [`tests/pds/README.md`](tests/pds/README.md).
+
+## Changing an algorithm
+
+Every algorithm is named in `crates/veil-core/src/suite/fusebox.rs` and nowhere
+else. A suite is one `impl Suite` there, with six `type` lines. `Active` is the
+suite a build writes. Records are read under the suite their own suite byte
+names, so a build can read several suites while it writes one.
+
+A test-only second suite (SHA3-384, XChaCha20-Poly1305) checks that this holds:
+
+```sh
+cargo test -p veil-tests --features swap-read --test swap                   # one build reads two suites
+cargo test -p veil-tests --features swap --test swap --test flows --test review   # every flow on the other suite
+```
+
+A swap does not move a holder's existing keys or records to the new suite. A
+key record cannot yet name a predecessor of another suite, and an address does
+not yet say which suite its identity belongs to, so that move needs format
+changes that are not made yet.
 
 ## A sketch of the API
 
@@ -69,5 +89,17 @@ let opened = open_veil(&host, &mut keyring, &me, &Target::Address(alice_address)
   reader and, as the specification says, not by a first-time one), a locator that
   leads to another Veil, a forged head, and a second successor signed with a
   stolen key.
+- **Swap.** No algorithm crate is used outside `suite/`; every record written
+  carries the active suite; a suite a build lacks is refused; a pinned Veil is
+  refused under another suite; with a second
+  suite compiled in, each suite opens only its own ciphertexts, a reader opens
+  one Veil's records of two suites, and a head of another suite than its key
+  record is refused; and every flow and review test passes with the second
+  suite active.
+- **Review.** One group of tests for each finding of the December 2026 review:
+  a key record that claims a root it has no signed succession from, a keyring
+  older than the head, a keyring record or key record the head does not cover,
+  Argon2id parameters changed by the host, imported audience keys, a write from
+  another device between two of this one's, and the 32-key delivery limit.
 - **Real PDS.** Atomic writes, `swapCommit`, blob deletion, more than 200 writes,
   restore, and byte-exact round trips.
