@@ -53,7 +53,10 @@ pub enum Target {
     Pinned(Identity),
     /// A bare DID: a locator without an identity. The first sight of the key
     /// record is only as strong as atproto's signatures, so the Veil is marked
-    /// unverified; pinning protects later visits.
+    /// unverified. From then on the DID is pinned: a key record served there
+    /// that does not lead from a Veil this keyring has opened there before is
+    /// refused with [`ClientError::WrongVeil`]. An owner who starts a new Veil
+    /// at the same DID, in any namespace, is reached by its address.
     UnverifiedDid(String),
 }
 
@@ -63,7 +66,9 @@ pub struct OpenOptions {
     /// The namespace of the Veil's collections: the one its owner writes it
     /// in. The default is the placeholder, [`Namespace::placeholder`].
     pub namespace: Namespace,
-    /// Stop after step 2 if the head counter has not changed since the last visit.
+    /// Stop after step 2 if the head counter has not changed since the last
+    /// visit that succeeded. The index is still fetched and the key record
+    /// checked against it.
     pub stop_if_unchanged: bool,
     /// Fetch only this reader's delivery record instead of the whole
     /// collection. Faster, and tells the host which record is theirs.
@@ -202,6 +207,28 @@ fn find_entry(keyring: &Keyring, id: &Identity) -> Option<Identity> {
         .map(|e| Identity(e.identity.0))
 }
 
+/// Finds the keyring entry for the key record served at `did`, for a target
+/// that names no identity.
+///
+/// If Veils have been opened at `did` before, the key record must belong to
+/// one of them. The host chooses what it serves, so the record's own claim
+/// of an identity cannot decide which pin it is held to. If none has, the
+/// record may still be of a Veil opened elsewhere, or be new (`None`).
+fn entry_at(keyring: &Keyring, did: &str, kr: &KeyRecord) -> Result<Option<Identity>> {
+    let claimed = find_entry(keyring, &kr.identity());
+    let here: Vec<Identity> =
+        keyring.veils.iter().filter(|e| e.locators.iter().any(|l| l == did)).map(|e| Identity(e.identity.0)).collect();
+    if here.is_empty() {
+        return Ok(claimed);
+    }
+    here.into_iter()
+        .find(|id| {
+            claimed == Some(*id) || !matches!(kr.verify_against(id, None), Err(veil_pds_core::Error::IdentityMismatch))
+        })
+        .map(Some)
+        .ok_or(ClientError::WrongVeil)
+}
+
 /// Returns the last locator used for this Veil.
 fn last_locator(keyring: &Keyring, id: &Identity) -> Option<String> {
     keyring.veil(id)?.locators.last().cloned()
@@ -317,6 +344,10 @@ fn covered(
 /// suite than the key record, or if the suite differs from the one pinned. Records the host withholds,
 /// or serves without the index covering them, are reported in [`Opened`]
 /// rather than as errors.
+///
+/// `keyring` changes only if this succeeds. A visit that fails part way
+/// must not count as having seen the head it failed on: the next visit would
+/// take that head for one already checked.
 pub fn open_veil(
     host: &impl Host,
     keyring: &mut Keyring,
@@ -324,6 +355,14 @@ pub fn open_veil(
     target: &Target,
     opts: &OpenOptions,
 ) -> Result<Opened> {
+    let mut draft = keyring.clone();
+    let opened = visit(host, &mut draft, me, target, opts)?;
+    *keyring = draft;
+    Ok(opened)
+}
+
+/// [`open_veil`], on a keyring that is thrown away if this fails.
+fn visit(host: &impl Host, keyring: &mut Keyring, me: &Me, target: &Target, opts: &OpenOptions) -> Result<Opened> {
     let ns = &opts.namespace;
     // Step 1: follow the locator to the key record, and check the record
     // against the identity we expect it to lead from.
@@ -365,12 +404,12 @@ pub fn open_veil(
         return Err(ClientError::NotFound("key record".into()));
     };
     // A bare DID names no identity. Check the key record against the identity
-    // pinned for it if we have opened this Veil before, and otherwise against
-    // the identity the record itself claims.
+    // pinned for that DID if we have opened a Veil there before, and otherwise
+    // against the identity the record itself claims.
     let (expected, expected_suite, entry, verified) = match expected {
         Some(expected) => (expected, expected_suite, entry, verified),
-        None => match find_entry(keyring, &kr.identity()) {
-            // unwrap(): `find_entry` only returns identities that have an entry.
+        None => match entry_at(keyring, &did, &kr)? {
+            // unwrap(): `entry_at` only returns identities that have an entry.
             Some(id) => (id, pinned_suite(&id)?, Some(id), keyring.veil(&id).unwrap().verified),
             None => (kr.identity(), None, None, false),
         },
@@ -410,6 +449,13 @@ pub fn open_veil(
     let suite = head.suite;
     let seen = keyring.veil(&pinned).map(|e| e.head_counter).unwrap_or(0);
     head.verify(&checked.verification_key, seen)?;
+    let blob = head.index_blob.as_ref().ok_or_else(|| ClientError::Invalid("head has no index".into()))?;
+    let index = head.check_index(&host.get_blob(&did, &blob.cid)?)?;
+    // The head must list the key record it was checked with. An earlier key
+    // record is still validly signed, and a reader who has not seen a later
+    // one cannot otherwise tell it has been replaced. This comes before any
+    // return, because `Opened` hands the key record's encryption key out.
+    require_listed(ns, suite, &index, &Record::Key(kr.clone()), nsid::SELF)?;
     // Record what we learned before going further. On a first visit this
     // creates the keyring entry. After a succession it rekeys the entry to
     // the current identity.
@@ -452,14 +498,9 @@ pub fn open_veil(
         encryption_key: checked.encryption_key.clone(),
     };
     if unchanged && opts.stop_if_unchanged {
+        opened.index = index;
         return Ok(opened);
     }
-    let blob = head.index_blob.as_ref().ok_or_else(|| ClientError::Invalid("head has no index".into()))?;
-    let index = head.check_index(&host.get_blob(&did, &blob.cid)?)?;
-    // The head must list the key record it was checked with. An earlier key
-    // record is still validly signed, and a reader who has not seen a later
-    // one cannot otherwise tell it has been replaced.
-    require_listed(ns, suite, &index, &Record::Key(kr.clone()), nsid::SELF)?;
 
     // Steps 3 and 4: find our pair keys and open our deliveries. This goes
     // around at most twice: the second time after a granted pair key from an

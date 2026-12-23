@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.2
+
+Security fixes in `veil-pds-client`. Anyone reading Veils with 1.0.1 should
+update. No format or test vector changes.
+
+- **A DID opened before could be swapped for another Veil.** Opening by
+  `Target::UnverifiedDid` checked the key record against the identity the
+  host served, not the one pinned for that DID, so a host could replace the
+  Veil on a later visit and the reader would accept it. It is now
+  `WrongVeil`. `Target::Address` and `Target::Pinned` were not affected. An
+  owner who starts a new Veil at a DID a reader knows is now reached by
+  address the first time.
+- **A replaced encryption key could be accepted on a second try.** A host
+  serving the current head beside an older key record was refused once, but
+  the failed visit still recorded the head as seen. With `stop_if_unchanged`,
+  the next visit then returned the older key, and an owner granting to it
+  would seal to a key the reader had replaced. A failed visit now changes
+  nothing in the keyring, and the key record is checked against the index
+  before every return. `stop_if_unchanged` therefore fetches the index.
+- **Any failed visit could hide an update**, by the same cause: the next
+  visit with `stop_if_unchanged` reported the Veil as unchanged.
+- **A host could serve a listing that never ends.** `XrpcHost` now reads at
+  most 256 MiB for one collection. `XrpcHost::with_max_listing` changes it.
+
 ## 1.0.1
 
 Prepared for crates.io: package metadata, and a README and licence file in
