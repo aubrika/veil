@@ -17,8 +17,8 @@ use veil_pds_core::head::{Head, Index, RecordPath};
 use veil_pds_core::kdf::{format_hash, label};
 use veil_pds_core::keyrecord::{KeyRecord, VerifiedKey};
 use veil_pds_core::keyring::{
-    Audience, Bytes, CatalogEntry, CatalogSlots, KEYRING_STEP, KdfParams, Keyring, KeyringRecord, LockPart, Member,
-    OwnKeys, PairKeyEntry, ReaderState, RecoveryKey, Tie, VeilEntry, lock_part,
+    AdmissionReason, Audience, Bytes, CatalogEntry, CatalogSlots, KEYRING_STEP, KdfParams, Keyring, KeyringRecord,
+    LockPart, Member, OwnKeys, PairKeyEntry, ReaderState, RecoveryKey, VeilEntry, lock_part,
 };
 use veil_pds_core::keys::{DecryptionKey, EncryptionKey, SigningKey};
 use veil_pds_core::link::{LinkRecord, PrivateAck, private_pointer};
@@ -440,8 +440,8 @@ impl<R: Repo, G: Rng> Owner<R, G> {
         for (id, members) in confirmed {
             let a = self.audience_mut(*id)?;
             // A member the keyring already lists keeps what admitted them.
-            let tie = |id: &ReaderId| a.members.iter().find(|m| m.id.0 == id.0).and_then(|m| m.tie);
-            a.members = members.iter().map(|m| Member { id: Bytes(m.0), tie: tie(m) }).collect();
+            let reason = |id: &ReaderId| a.members.iter().find(|m| m.id.0 == id.0).and_then(|m| m.reason);
+            a.members = members.iter().map(|m| Member { id: Bytes(m.0), reason: reason(m) }).collect();
         }
         let ids: Vec<AudienceId> =
             self.keyring.audiences.iter().filter(|a| !a.imported).map(|a| AudienceId(a.id.0)).collect();
@@ -1047,25 +1047,25 @@ impl<R: Repo, G: Rng> Owner<R, G> {
 
     /// Admits a reader to an audience: their delivery record gains the key.
     ///
-    /// `tie` says what admits them, and is recorded with the member: their
+    /// `reason` says what admits them, and is recorded with the member: their
     /// grant, or a match with their Veil. When the match ends, they leave
     /// every audience the match admitted them to (see [`Owner::end_match`]).
-    /// A tie the reader does not hold is refused. A member admitted by both
+    /// A reason that does not hold for the reader is refused. A member admitted by both
     /// is kept as admitted by the grant, which outlasts the match.
-    pub fn admit(&mut self, reader: &ReaderId, audience: AudienceId, tie: Tie) -> Result<()> {
-        let holds = match tie {
-            Tie::Grant => self.reader_state(reader).is_some_and(|s| s.grant_page.is_some()),
-            Tie::Match => self.outgoing_matched_key(reader).is_some(),
+    pub fn admit(&mut self, reader: &ReaderId, audience: AudienceId, reason: AdmissionReason) -> Result<()> {
+        let holds = match reason {
+            AdmissionReason::Grant => self.reader_state(reader).is_some_and(|s| s.grant_page.is_some()),
+            AdmissionReason::Match => self.outgoing_matched_key(reader).is_some(),
         };
         if !holds {
-            return Err(ClientError::Invalid(match tie {
-                Tie::Grant => "reader has no grant; add them first".into(),
-                Tie::Match => "no match with that reader".into(),
+            return Err(ClientError::Invalid(match reason {
+                AdmissionReason::Grant => "reader has no grant; add them first".into(),
+                AdmissionReason::Match => "no match with that reader".into(),
             }));
         }
         if let Some(m) = self.audience_mut(audience)?.members.iter_mut().find(|m| m.id.0 == reader.0) {
-            if tie == Tie::Grant || m.tie.is_none() {
-                m.tie = Some(tie);
+            if reason == AdmissionReason::Grant || m.reason.is_none() {
+                m.reason = Some(reason);
             }
             return self.write_delivery(reader);
         }
@@ -1078,7 +1078,7 @@ impl<R: Repo, G: Rng> Owner<R, G> {
                 "reader already holds {DELIVERY_SLOTS} audience keys, the most a delivery carries"
             )));
         }
-        self.audience_mut(audience)?.members.push(Member { id: Bytes(reader.0), tie: Some(tie) });
+        self.audience_mut(audience)?.members.push(Member { id: Bytes(reader.0), reason: Some(reason) });
         self.write_delivery(reader)
     }
 
@@ -1264,9 +1264,9 @@ impl<R: Repo, G: Rng> Owner<R, G> {
     ///   member is dropped from the list, and the key stays.
     ///
     /// A member admitted by a grant stays. One whose keyring entry records
-    /// no tie (admitted before ties were recorded) leaves, so that an
+    /// no admission reason (admitted before those were recorded) leaves, so that an
     /// earlier keyring errs toward taking a key back. If the match was their
-    /// only tie to this holder (they hold no grant), they can be delivered
+    /// only link to this holder (they hold no grant), they can be delivered
     /// nothing more, and they leave every audience.
     pub fn end_match(&mut self, other_root: &Identity) -> Result<()> {
         self.all_or_nothing(|o| o.end_match_steps(other_root))
@@ -1281,7 +1281,11 @@ impl<R: Repo, G: Rng> Owner<R, G> {
             .keyring
             .audiences
             .iter()
-            .filter(|a| a.members.iter().any(|m| m.id.0 == other_root.0 && (!has_grant || m.tie != Some(Tie::Grant))))
+            .filter(|a| {
+                a.members
+                    .iter()
+                    .any(|m| m.id.0 == other_root.0 && (!has_grant || m.reason != Some(AdmissionReason::Grant)))
+            })
             .map(|a| AudienceId(a.id.0))
             .collect();
         let rkey = Delivery::rkey(SUITE, &pk, &self.root());

@@ -49,7 +49,7 @@ fn veil_and_reader(host: &MemoryHost, there: &Namespace) -> (TestOwner, TestOwne
     let key = fetch_reader_key(host, &ns(), &b.address()).unwrap();
     a.add_reader(&key).unwrap();
     let circle = a.create_audience(kind::CIRCLE, "friends");
-    a.admit(&key.id, circle, Tie::Grant).unwrap();
+    a.admit(&key.id, circle, AdmissionReason::Grant).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"for the circle", &[b"a blob"]).unwrap();
     a.commit().unwrap();
     (a, b, circle)

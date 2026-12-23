@@ -19,7 +19,7 @@ use veil_pds_client::host::{Host, Repo};
 use veil_pds_client::reader::fetch_reader_key;
 use veil_pds_client::xrpc::{XrpcHost, random_handle};
 use veil_pds_client::{
-    KeyRef, KeyringStore, Namespace, OpenOptions, Opened, Owner, Slot, Slots, Target, Tie, open_veil,
+    AdmissionReason, KeyRef, KeyringStore, Namespace, OpenOptions, Opened, Owner, Slot, Slots, Target, open_veil,
 };
 use veil_pds_core::delivery::kind;
 use veil_pds_core::keyring::{KdfParams, RecoveryKey};
@@ -93,7 +93,7 @@ fn tour<H: Host, R: Repo>(
     let bob_key = fetch_reader_key(host, &ns, &bob.address())?;
     alice.add_reader(&bob_key)?;
     let friends = alice.create_audience(kind::CIRCLE, "friends");
-    alice.admit(&bob_key.id, friends, Tie::Grant)?;
+    alice.admit(&bob_key.id, friends, AdmissionReason::Grant)?;
 
     // 3. She publishes: a post with a photo for her friends, and a profile
     //    whose main part is for friends and whose one used slot is for Bob

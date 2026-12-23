@@ -145,7 +145,7 @@ such a succession. Nothing makes one yet.
 ## A sketch of the API
 
 ```rust
-use veil_pds_client::{Namespace, Owner, KeyRef, KeyringStore, Tie, open_veil, Target, OpenOptions};
+use veil_pds_client::{Namespace, Owner, KeyRef, KeyringStore, AdmissionReason, open_veil, Target, OpenOptions};
 use veil_pds_client::reader::fetch_reader_key;
 
 // The namespace of the Veil's collections. An owner and its readers use the same one.
@@ -156,7 +156,7 @@ let mut alice = Owner::create(&ns, repo, OsRng, KeyringStore::from_passphrase(pa
 let friends = alice.create_audience(kind::CIRCLE, "friends");
 let bob = fetch_reader_key(&host, &ns, &bob_address)?;
 alice.add_reader(&bob)?;
-alice.admit(&bob.id, friends, Tie::Grant)?;
+alice.admit(&bob.id, friends, AdmissionReason::Grant)?;
 alice.publish(&[KeyRef::Audience(friends)], b"hello", &[])?;
 alice.commit()?;
 

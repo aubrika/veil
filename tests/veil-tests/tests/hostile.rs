@@ -276,7 +276,7 @@ impl World {
         let key = fetch_reader_key(&host, &ns(), &b.address()).unwrap();
         a.add_reader(&key).unwrap();
         let circle = a.create_audience(kind::CIRCLE, "friends");
-        a.admit(&key.id, circle, Tie::Grant).unwrap();
+        a.admit(&key.id, circle, AdmissionReason::Grant).unwrap();
         a.publish(&[KeyRef::Audience(circle)], b"a post", &[b"a blob"]).unwrap();
         a.publish(&[KeyRef::Reader(key.id)], b"for one reader", &[]).unwrap();
         let slots = [Some(Slot { lock: &[KeyRef::Reader(key.id)], content: b"in a slot" }), None, None, None];

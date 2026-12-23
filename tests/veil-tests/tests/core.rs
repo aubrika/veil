@@ -2,7 +2,7 @@ use veil_pds_core::delivery::{Delivery, KeyEntry, kind};
 use veil_pds_core::grant::{GrantPage, open_entry, seal_entry};
 use veil_pds_core::head::{Head, Index};
 use veil_pds_core::keyrecord::{KeyRecord, Succession};
-use veil_pds_core::keyring::{Audience, Bytes, KdfParams, Keyring, KeyringRecord, Member, OwnKeys, Tie};
+use veil_pds_core::keyring::{AdmissionReason, Audience, Bytes, KdfParams, Keyring, KeyringRecord, Member, OwnKeys};
 use veil_pds_core::keys::{DecryptionKey, SigningKey};
 use veil_pds_core::lock::{candidate_locks, lock};
 use veil_pds_core::pair::{granted_pair_key, matched_pair_key};
@@ -247,20 +247,20 @@ fn keyring_round_trip() {
 }
 
 /// What admitted each audience member is recorded with them. A member with no
-/// tie is encoded as the reader id alone, which is how every member was
-/// encoded before ties were recorded, so earlier keyrings still read.
+/// admission reason is encoded as the reader id alone, which is how every member was
+/// encoded before reasons were recorded, so earlier keyrings still read.
 #[test]
-fn audience_members_keep_their_ties_and_earlier_keyrings_read() {
+fn audience_members_keep_their_reasons_and_earlier_keyrings_read() {
     let ids = [Bytes([1; 48]), Bytes([2; 48]), Bytes([3; 48])];
 
-    // Written before ties: a list of 48-byte strings.
+    // Written before reasons were recorded: a list of 48-byte strings.
     let earlier: Vec<Member> = ciborium::from_reader(&cbor(&ids.to_vec())[..]).unwrap();
-    assert!(earlier.iter().zip(&ids).all(|(m, id)| m.id == *id && m.tie.is_none()));
-    // A member with no tie is written exactly as before.
-    let untied: Vec<Member> = ids.iter().map(|id| Member { id: *id, tie: None }).collect();
-    assert_eq!(cbor(&untied), cbor(&ids.to_vec()));
+    assert!(earlier.iter().zip(&ids).all(|(m, id)| m.id == *id && m.reason.is_none()));
+    // A member with no reason is written exactly as before.
+    let without_reason: Vec<Member> = ids.iter().map(|id| Member { id: *id, reason: None }).collect();
+    assert_eq!(cbor(&without_reason), cbor(&ids.to_vec()));
 
-    // Ties come back through a whole keyring.
+    // Reasons come back through a whole keyring.
     let mut kr = Keyring::new();
     kr.audiences.push(Audience {
         id: Bytes([9; 16]),
@@ -268,21 +268,21 @@ fn audience_members_keep_their_ties_and_earlier_keyrings_read() {
         label: "circle".into(),
         key: Bytes([7; 32]),
         members: vec![
-            Member { id: ids[0], tie: Some(Tie::Grant) },
-            Member { id: ids[1], tie: Some(Tie::Match) },
-            Member { id: ids[2], tie: None },
+            Member { id: ids[0], reason: Some(AdmissionReason::Grant) },
+            Member { id: ids[1], reason: Some(AdmissionReason::Match) },
+            Member { id: ids[2], reason: None },
         ],
         imported: false,
     });
     assert_eq!(Keyring::from_cbor(&kr.to_cbor()).unwrap(), kr);
 
-    // A tie this version does not know is refused rather than guessed.
+    // The stored field is `tie`. A value this version does not know is refused rather than guessed.
     #[derive(serde::Serialize)]
-    struct Tied {
+    struct Stored {
         id: Bytes<48>,
         tie: u8,
     }
-    let unknown = cbor(&vec![Tied { id: ids[0], tie: 3 }]);
+    let unknown = cbor(&vec![Stored { id: ids[0], tie: 3 }]);
     assert!(ciborium::from_reader::<Vec<Member>, _>(&unknown[..]).is_err());
 }
 

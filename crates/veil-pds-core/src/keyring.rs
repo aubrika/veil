@@ -121,27 +121,27 @@ pub struct Audience {
     pub imported: bool,
 }
 
-/// What admitted a reader to an audience.
+/// Why a reader is in an audience: what admitted them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tie {
+pub enum AdmissionReason {
     /// The reader's grant. They stay when a match with them ends.
     Grant,
     /// A match with the reader's Veil. They leave when the match ends.
     Match,
 }
 
-impl Tie {
+impl AdmissionReason {
     fn byte(self) -> u8 {
         match self {
-            Tie::Grant => 1,
-            Tie::Match => 2,
+            AdmissionReason::Grant => 1,
+            AdmissionReason::Match => 2,
         }
     }
 
     fn from_byte(b: u8) -> Option<Self> {
         match b {
-            1 => Some(Tie::Grant),
-            2 => Some(Tie::Match),
+            1 => Some(AdmissionReason::Grant),
+            2 => Some(AdmissionReason::Match),
             _ => None,
         }
     }
@@ -149,10 +149,11 @@ impl Tie {
 
 /// A reader admitted to an audience.
 ///
-/// Encoded as the reader id alone (a 48-byte string) when `tie` is `None`,
-/// which is how every member was encoded before ties were recorded, so
+/// Encoded as the reader id alone (a 48-byte string) when `reason` is `None`,
+/// which is how every member was encoded before reasons were recorded, so
 /// earlier keyrings still read. Otherwise encoded as a map of `id` and `tie`
-/// (1 for a grant, 2 for a match).
+/// (1 for a grant, 2 for a match). The stored field keeps the name `tie` that
+/// 1.0 gave it, so that keyrings read in both directions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Zeroize)]
 pub struct Member {
     /// The reader's id.
@@ -161,20 +162,21 @@ pub struct Member {
     /// recorded it. When a match ends, such a member is treated as admitted
     /// by the match, so that an earlier keyring errs toward taking a key back.
     #[zeroize(skip)]
-    pub tie: Option<Tie>,
+    pub reason: Option<AdmissionReason>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct TiedMember {
+struct MemberWithReason {
     id: B48,
-    tie: u8,
+    #[serde(rename = "tie")]
+    reason: u8,
 }
 
 impl Serialize for Member {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        match self.tie {
+        match self.reason {
             None => self.id.serialize(s),
-            Some(tie) => TiedMember { id: self.id, tie: tie.byte() }.serialize(s),
+            Some(reason) => MemberWithReason { id: self.id, reason: reason.byte() }.serialize(s),
         }
     }
 }
@@ -185,16 +187,17 @@ impl<'de> Deserialize<'de> for Member {
         impl<'de> serde::de::Visitor<'de> for V {
             type Value = Member;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a reader id, or a map of a reader id and a tie")
+                f.write_str("a reader id, or a map of a reader id and an admission reason")
             }
             fn visit_bytes<E: serde::de::Error>(self, b: &[u8]) -> std::result::Result<Member, E> {
                 let id: [u8; 48] = b.try_into().map_err(|_| E::invalid_length(b.len(), &"48 bytes"))?;
-                Ok(Member { id: Bytes(id), tie: None })
+                Ok(Member { id: Bytes(id), reason: None })
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> std::result::Result<Member, A::Error> {
-                let t = TiedMember::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-                let tie = Tie::from_byte(t.tie).ok_or_else(|| serde::de::Error::custom("unknown tie"))?;
-                Ok(Member { id: t.id, tie: Some(tie) })
+                let m = MemberWithReason::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                let reason = AdmissionReason::from_byte(m.reason)
+                    .ok_or_else(|| serde::de::Error::custom("unknown admission reason"))?;
+                Ok(Member { id: m.id, reason: Some(reason) })
             }
         }
         d.deserialize_any(V)

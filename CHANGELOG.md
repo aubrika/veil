@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### API
+
+- **`Tie` is renamed `AdmissionReason`**, and `Member::tie` is
+  `Member::reason`. It is why a reader is in an audience: their grant, or a
+  match. `Owner::admit` takes it as before.
+
+No format or test vector changes. The stored field is still called `tie`, so
+keyrings written by 1.0.1 read here, and the other way round.
+
 ## 1.0.1
 
 Prepared for crates.io: package metadata, and a README and licence file in

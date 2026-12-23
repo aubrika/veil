@@ -24,4 +24,4 @@ pub use owner::{
 };
 pub use reader::{LockKey, Me, OpenOptions, Opened, OpenedRecord, OpenedSlot, Target, open_veil};
 pub use veil_pds_core::Namespace;
-pub use veil_pds_core::keyring::Tie;
+pub use veil_pds_core::keyring::AdmissionReason;
