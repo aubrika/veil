@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::thread;
 use veil_pds_client::ClientError;
-use veil_pds_client::host::Repo;
+use veil_pds_client::host::{Host, Repo};
 use veil_pds_client::xrpc::XrpcHost;
 
 /// Serves one canned HTTP response per connection, in order, then stops.
@@ -87,4 +87,34 @@ fn apply_writes_reports_another_writer_as_a_conflict() {
     let url = fake_pds(vec![(200, SESSION), (400, r#"{"error":"InvalidSwap","message":"x"}"#)]);
     let repo = XrpcHost::new(&url).login("fake", "fake").unwrap();
     assert!(matches!(repo.apply_writes(&[], Some("bafyold")), Err(ClientError::Conflict)));
+}
+
+/// A page of one record, with a cursor for the next.
+const PAGE: &str = r#"{"cursor":"more","records":[{"uri":"at://did:plc:fake/c/r","value":{"n":1}}]}"#;
+
+#[test]
+fn a_listing_that_never_ends_is_an_error() {
+    // Each page counts for at least 64 KiB, so 256 KiB is four pages. The
+    // fifth would fail to connect, with another error.
+    let url = fake_pds(vec![(200, PAGE); 4]);
+    let host = XrpcHost::new(&url).with_max_listing(256 << 10);
+    let err = host.list_records("did:plc:fake", "c").unwrap_err();
+    assert!(err.to_string().contains("larger than the limit"), "{err}");
+}
+
+#[test]
+fn a_page_larger_than_the_listing_limit_is_an_error() {
+    let url = fake_pds(vec![(200, PAGE)]);
+    assert!(XrpcHost::new(&url).with_max_listing(20).list_records("did:plc:fake", "c").is_err());
+}
+
+#[test]
+fn a_listing_within_the_limit_returns_every_page() {
+    let last = r#"{"records":[{"uri":"at://did:plc:fake/c/s","value":{"n":2}}]}"#;
+    let url = fake_pds(vec![(200, PAGE), (200, last)]);
+    let got = XrpcHost::new(&url).list_records("did:plc:fake", "c").unwrap();
+    assert_eq!(
+        got.iter().map(|(k, v)| (k.as_str(), v["n"].as_u64())).collect::<Vec<_>>(),
+        [("r", Some(1)), ("s", Some(2))]
+    );
 }

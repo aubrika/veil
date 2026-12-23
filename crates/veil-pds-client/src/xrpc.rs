@@ -9,10 +9,19 @@ use veil_pds_core::sealed::BlobRef;
 pub struct XrpcHost {
     base: String,
     agent: ureq::Agent,
+    max_listing: u64,
 }
 
 /// The largest response body we read: 64 MiB.
 const MAX_RESPONSE_BYTES: u64 = 64 << 20;
+
+/// The largest listing of one collection we read, over all its pages, unless
+/// [`XrpcHost::with_max_listing`] says otherwise: 256 MiB.
+pub const DEFAULT_MAX_LISTING_BYTES: u64 = 256 << 20;
+
+/// What a page of a listing counts for at least. It bounds how many requests
+/// a host that serves tiny pages for ever can draw out of us.
+const MIN_PAGE_CHARGE: u64 = 64 << 10;
 
 fn host_error(e: impl std::fmt::Display) -> ClientError {
     ClientError::Host(e.to_string())
@@ -23,7 +32,16 @@ impl XrpcHost {
     /// first request.
     pub fn new(base_url: &str) -> Self {
         let agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
-        XrpcHost { base: base_url.trim_end_matches('/').to_string(), agent }
+        XrpcHost { base: base_url.trim_end_matches('/').to_string(), agent, max_listing: DEFAULT_MAX_LISTING_BYTES }
+    }
+
+    /// Sets the most bytes read for one listing of a collection. A host that
+    /// serves more gets an error. Each page counts for at least 64 KiB, so
+    /// this also limits the number of requests. Raise it to read a very large
+    /// Veil, and lower it on a small device.
+    pub fn with_max_listing(mut self, bytes: u64) -> Self {
+        self.max_listing = bytes;
+        self
     }
 
     fn url(&self, method: &str) -> String {
@@ -33,6 +51,19 @@ impl XrpcHost {
     /// Calls an XRPC query and returns the HTTP status and the JSON body. A
     /// body that is not JSON comes back as `Value::Null`.
     fn get_json(&self, method: &str, query: &[(&str, &str)], auth: Option<&str>) -> Result<(u16, Value)> {
+        let (status, body) = self.get_bytes(method, query, auth, MAX_RESPONSE_BYTES)?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+    }
+
+    /// Calls an XRPC query and returns the HTTP status and the body, which
+    /// may be at most `limit` bytes.
+    fn get_bytes(
+        &self,
+        method: &str,
+        query: &[(&str, &str)],
+        auth: Option<&str>,
+        limit: u64,
+    ) -> Result<(u16, Vec<u8>)> {
         let mut request = self.agent.get(&self.url(method));
         for (name, value) in query {
             request = request.query(name, value);
@@ -42,8 +73,8 @@ impl XrpcHost {
         }
         let mut resp = request.call().map_err(host_error)?;
         let status = resp.status().as_u16();
-        let body = resp.body_mut().with_config().limit(MAX_RESPONSE_BYTES).read_to_vec().map_err(host_error)?;
-        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+        let body = resp.body_mut().with_config().limit(limit).read_to_vec().map_err(host_error)?;
+        Ok((status, body))
     }
 
     /// Calls an XRPC procedure and returns the HTTP status and the JSON body.
@@ -121,21 +152,31 @@ impl Host for XrpcHost {
     fn list_records(&self, did: &str, collection: &str) -> Result<Vec<(String, Value)>> {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut left = self.max_listing;
         loop {
+            if left == 0 {
+                return Err(ClientError::Host(format!(
+                    "listRecords: {collection} is larger than the limit of {} bytes",
+                    self.max_listing
+                )));
+            }
             let mut q = vec![("repo", did), ("collection", collection), ("limit", "100")];
             if let Some(c) = &cursor {
                 q.push(("cursor", c));
             }
-            let (status, body) = self.get_json("com.atproto.repo.listRecords", &q, None)?;
+            let (status, bytes) =
+                self.get_bytes("com.atproto.repo.listRecords", &q, None, left.min(MAX_RESPONSE_BYTES))?;
+            left = left.saturating_sub(MIN_PAGE_CHARGE.max(bytes.len() as u64));
+            let mut body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             if status != 200 {
                 return Err(ClientError::Host(format!("listRecords {status}: {body}")));
             }
-            let recs = body["records"].as_array().cloned().unwrap_or_default();
-            for r in &recs {
-                out.push((rkey_of(r["uri"].as_str().unwrap_or_default()), r["value"].clone()));
+            let Value::Array(mut recs) = body["records"].take() else { break };
+            for r in &mut recs {
+                out.push((rkey_of(r["uri"].as_str().unwrap_or_default()), r["value"].take()));
             }
-            // An empty page ends the listing even if it carries a cursor, so
-            // that a host that always returns one cannot keep us looping.
+            // An empty page ends the listing even if it carries a cursor. A
+            // host that never runs out of records runs into `max_listing`.
             match body["cursor"].as_str() {
                 Some(c) if !recs.is_empty() => cursor = Some(c.to_string()),
                 _ => break,

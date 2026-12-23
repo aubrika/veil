@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/veil-pds-core", "crates/veil-pds-client", "tests/veil-tests", "tests/conformance"]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 license = "MPL-2.0"
 repository = "https://github.com/aubrika/veil"
@@ -12,7 +12,7 @@ publish = false
 
 [workspace.dependencies]
 # An exact version: releases make no promise of compatibility.
-veil-pds-core = { path = "crates/veil-pds-core", version = "=1.0.1" }
+veil-pds-core = { path = "crates/veil-pds-core", version = "=1.0.2" }
 veil-pds-client = { path = "crates/veil-pds-client" }
 veil-tests = { path = "tests/veil-tests" }
 hpke-rs = { version = "0.8.3", features = ["draft-ietf-hpke-pq", "libcrux"] }

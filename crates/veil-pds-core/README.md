@@ -26,8 +26,8 @@ exact one:
 
 ```toml
 [dependencies]
-veil-pds-client = "=1.0.1"
-veil-pds-core = "=1.0.1"
+veil-pds-client = "=1.0.2"
+veil-pds-core = "=1.0.2"
 ```
 
 Design, byte formats and security model:

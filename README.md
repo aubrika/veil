@@ -73,8 +73,8 @@ API documentation: `cargo doc --workspace --no-deps --open`.
 
 ```toml
 [dependencies]
-veil-pds-client = "=1.0.1"
-veil-pds-core = "=1.0.1"
+veil-pds-client = "=1.0.2"
+veil-pds-core = "=1.0.2"
 ```
 
 It builds with stable Rust (1.97 when 1.0 was released) and has no `unsafe`
@@ -133,7 +133,7 @@ A test-only second suite (SHA3-384, XChaCha20-Poly1305) checks that this holds:
 
 ```sh
 cargo test -p veil-tests --features swap-read --test swap                   # one build reads two suites
-cargo test -p veil-tests --features swap --test swap --test flows --test review --test slots --test namespace --test hostile   # every flow on the other suite
+cargo test -p veil-tests --features swap --test swap --test flows --test review --test slots --test namespace --test hostile --test pinning   # every flow on the other suite
 ```
 
 A swap does not move a holder's existing keys or records to the new suite.
