@@ -90,7 +90,7 @@ fn profile() -> Profile {
         let key = fetch_reader_key(&host, &ns(), &reader.address()).unwrap();
         owner.add_reader(&key).unwrap();
         for audience in audiences {
-            owner.admit(&key.id, *audience, Tie::Grant).unwrap();
+            owner.admit(&key.id, *audience, AdmissionReason::Grant).unwrap();
         }
         key.id
     };
@@ -357,8 +357,8 @@ fn ending_a_match_closes_the_matches_slot_to_them() {
         owner.add_reader(&key).unwrap();
         owner.import_match(&other.identity(), &other.root(), &shared).unwrap();
         other.import_match(&owner.identity(), &owner.root(), &shared).unwrap();
-        owner.admit(&key.id, members, Tie::Grant).unwrap();
-        owner.admit(&key.id, matches, Tie::Match).unwrap();
+        owner.admit(&key.id, members, AdmissionReason::Grant).unwrap();
+        owner.admit(&key.id, matches, AdmissionReason::Match).unwrap();
     }
     let lock_for_matches = [KeyRef::Audience(matches)];
     let slots = [Some(Slot { lock: &lock_for_matches, content: b"matches section" }), None];
@@ -498,11 +498,11 @@ fn rematch() -> Rematch {
     let circle = owner.create_audience(kind::CIRCLE, "circle");
     let friend_id = fetch_reader_key(&host, &ns(), &friend.address()).unwrap().id;
     owner.add_reader(&fetch_reader_key(&host, &ns(), &friend.address()).unwrap()).unwrap();
-    owner.admit(&friend_id, members, Tie::Grant).unwrap();
-    owner.admit(&friend_id, circle, Tie::Grant).unwrap();
+    owner.admit(&friend_id, members, AdmissionReason::Grant).unwrap();
+    owner.admit(&friend_id, circle, AdmissionReason::Grant).unwrap();
     owner.import_match(&matched.identity(), &matched.root(), &[1; 32]).unwrap();
     matched.import_match(&owner.identity(), &owner.root(), &[1; 32]).unwrap();
-    owner.admit(&matched.root(), members, Tie::Match).unwrap();
+    owner.admit(&matched.root(), members, AdmissionReason::Match).unwrap();
     let locks = [vec![KeyRef::Audience(circle)], vec![KeyRef::Matched(matched.root())]];
     let slots = [
         Some(Slot { lock: &locks[0], content: b"circle section" }),

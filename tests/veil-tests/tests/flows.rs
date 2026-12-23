@@ -57,9 +57,9 @@ fn circles_two_key_locks_and_one_reader_records() {
     let work = a.create_audience(kind::CIRCLE, "work");
     let bid = grant(&host, &mut a, &b);
     let cid = grant(&host, &mut a, &c);
-    a.admit(&bid, friends, Tie::Grant).unwrap();
-    a.admit(&cid, friends, Tie::Grant).unwrap();
-    a.admit(&cid, work, Tie::Grant).unwrap();
+    a.admit(&bid, friends, AdmissionReason::Grant).unwrap();
+    a.admit(&cid, friends, AdmissionReason::Grant).unwrap();
+    a.admit(&cid, work, AdmissionReason::Grant).unwrap();
     a.publish(&[KeyRef::Audience(friends)], b"for friends", &[]).unwrap();
     a.publish(&[KeyRef::Audience(friends), KeyRef::Audience(work)], b"friends at work", &[]).unwrap();
     a.publish(&[KeyRef::Reader(bid)], b"for bob only", &[]).unwrap();
@@ -94,8 +94,8 @@ fn removal_and_revocation() {
     let circle = a.create_audience(kind::CIRCLE, "c");
     let bid = grant(&host, &mut a, &b);
     let cid = grant(&host, &mut a, &c);
-    a.admit(&bid, circle, Tie::Grant).unwrap();
-    a.admit(&cid, circle, Tie::Grant).unwrap();
+    a.admit(&bid, circle, AdmissionReason::Grant).unwrap();
+    a.admit(&cid, circle, AdmissionReason::Grant).unwrap();
     let rk = a.publish(&[KeyRef::Audience(circle)], b"before", &[b"photo bytes"]).unwrap();
     a.publish(&[KeyRef::Reader(bid)], b"bob's note", &[]).unwrap();
     a.commit().unwrap();
@@ -171,7 +171,7 @@ fn matched_keys_and_requiring_a_match() {
     b.import_match(&a.identity(), &a.root(), &shared).unwrap();
     let matches = a.import_audience(kind::APP, "matches", [9; 32]);
     let circle = a.create_audience(kind::CIRCLE, "circle");
-    a.admit(&b.root(), matches, Tie::Match).unwrap();
+    a.admit(&b.root(), matches, AdmissionReason::Match).unwrap();
     a.publish(&[KeyRef::Matched(b.root())], b"only if matched", &[]).unwrap();
     a.publish(&[KeyRef::Audience(matches)], b"all matches", &[]).unwrap();
     a.publish(&[KeyRef::Audience(matches), KeyRef::Audience(circle)], b"matches in circle", &[]).unwrap();
@@ -183,7 +183,7 @@ fn matched_keys_and_requiring_a_match() {
     // A reader with only a granted pair key cannot open the matched-only record.
     let mut c = veil(&host, "did:plc:c");
     let cid = grant(&host, &mut a, &c);
-    a.admit(&cid, matches, Tie::Grant).unwrap();
+    a.admit(&cid, matches, AdmissionReason::Grant).unwrap();
     a.commit().unwrap();
     let oc = open(&host, &mut c, Target::Address(a.address())).unwrap();
     assert_eq!(contents(&oc), ["all matches"]);
@@ -195,7 +195,7 @@ fn matched_keys_and_requiring_a_match() {
     assert_eq!(contents(&oa), ["back to a"]);
 
     // When A ends the match, the matched-only record and B's matched delivery
-    // are deleted, so B can open nothing. The match was B's only tie to A, so
+    // are deleted, so B can open nothing. The match was B's only link to A, so
     // B also leaves A's audiences. The matches key here is imported: A drops
     // B from its list and cannot replace the key.
     a.end_match(&b.root()).unwrap();
@@ -241,9 +241,9 @@ fn ending_a_match_replaces_the_keys_the_match_gave() {
     make_match(&mut a, &mut c, [2; 32]);
     let matches = a.create_audience(kind::APP, "matches");
     let circle = a.create_audience(kind::CIRCLE, "circle");
-    a.admit(&b.root(), matches, Tie::Match).unwrap();
-    a.admit(&c.root(), matches, Tie::Match).unwrap();
-    a.admit(&b.root(), circle, Tie::Match).unwrap();
+    a.admit(&b.root(), matches, AdmissionReason::Match).unwrap();
+    a.admit(&c.root(), matches, AdmissionReason::Match).unwrap();
+    a.admit(&b.root(), circle, AdmissionReason::Match).unwrap();
     let for_matches = a.publish(&[KeyRef::Audience(matches)], b"for matches", &[]).unwrap();
     let for_circle = a.publish(&[KeyRef::Audience(circle)], b"for the circle", &[]).unwrap();
     a.commit().unwrap();
@@ -285,8 +285,8 @@ fn a_granted_reader_keeps_their_other_audiences_when_a_match_ends() {
     make_match(&mut a, &mut b, [1; 32]);
     let matches = a.create_audience(kind::APP, "matches");
     let friends = a.create_audience(kind::CIRCLE, "friends");
-    a.admit(&bid, matches, Tie::Match).unwrap();
-    a.admit(&bid, friends, Tie::Grant).unwrap();
+    a.admit(&bid, matches, AdmissionReason::Match).unwrap();
+    a.admit(&bid, friends, AdmissionReason::Grant).unwrap();
     let for_matches = a.publish(&[KeyRef::Audience(matches)], b"for matches", &[]).unwrap();
     a.publish(&[KeyRef::Audience(friends)], b"for friends", &[]).unwrap();
     a.publish(&[KeyRef::Matched(b.root())], b"for this match", &[]).unwrap();
@@ -319,30 +319,30 @@ fn ending_a_match_takes_back_what_it_admitted_without_being_told() {
     let c = veil(&host, "did:plc:c");
     let matches = a.create_audience(kind::APP, "matches");
     let friends = a.create_audience(kind::CIRCLE, "friends");
-    let earlier = a.create_audience(kind::CIRCLE, "admitted before ties were recorded");
+    let earlier = a.create_audience(kind::CIRCLE, "admitted before reasons were recorded");
 
-    // A tie the reader does not hold is refused.
+    // A reason that does not hold for the reader is refused.
     let cid = grant(&host, &mut a, &c);
-    assert!(a.admit(&cid, matches, Tie::Match).is_err(), "C is not matched");
-    assert!(a.admit(&b.root(), friends, Tie::Grant).is_err(), "B holds no grant yet");
+    assert!(a.admit(&cid, matches, AdmissionReason::Match).is_err(), "C is not matched");
+    assert!(a.admit(&b.root(), friends, AdmissionReason::Grant).is_err(), "B holds no grant yet");
 
     let bid = grant(&host, &mut a, &b);
     make_match(&mut a, &mut b, [1; 32]);
-    a.admit(&bid, matches, Tie::Match).unwrap();
-    a.admit(&bid, friends, Tie::Grant).unwrap();
-    a.admit(&bid, earlier, Tie::Grant).unwrap();
+    a.admit(&bid, matches, AdmissionReason::Match).unwrap();
+    a.admit(&bid, friends, AdmissionReason::Grant).unwrap();
+    a.admit(&bid, earlier, AdmissionReason::Grant).unwrap();
     // Admitted again by the match: the grant outlasts it, so it is kept.
-    a.admit(&bid, friends, Tie::Match).unwrap();
+    a.admit(&bid, friends, AdmissionReason::Match).unwrap();
     for (audience, text) in [(matches, "for matches"), (friends, "for friends"), (earlier, "for the earlier circle")] {
         a.publish(&[KeyRef::Audience(audience)], text.as_bytes(), &[]).unwrap();
     }
     a.commit().unwrap();
 
-    // A keyring written before ties were recorded lists B in `earlier` with
-    // no tie. Such a member is taken to have been admitted by the match.
+    // A keyring written before reasons were recorded lists B in `earlier` with
+    // no reason. Such a member is taken to have been admitted by the match.
     let mut keyring = a.keyring().clone();
     let entry = keyring.audiences.iter_mut().find(|x| x.id.0 == earlier.0).unwrap();
-    entry.members[0].tie = None;
+    entry.members[0].reason = None;
     let mut a = Owner::load(&ns(), host.repo("did:plc:a"), OsRng, keyring, KeyringStore::Elsewhere).unwrap();
 
     a.end_match(&b.root()).unwrap();
@@ -364,7 +364,7 @@ fn members_are_delivered_a_replaced_key() {
     let mut b = veil(&host, "did:plc:b");
     let bid = grant(&host, &mut a, &b);
     let circle = a.create_audience(kind::CIRCLE, "circle");
-    a.admit(&bid, circle, Tie::Grant).unwrap();
+    a.admit(&bid, circle, AdmissionReason::Grant).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"for the circle", &[]).unwrap();
     a.commit().unwrap();
     let old = audience_key(&a, circle);
@@ -388,8 +388,8 @@ fn a_failed_key_replacement_changes_nothing() {
     let bid = grant(&host, &mut a, &b);
     make_match(&mut a, &mut c, [3; 32]);
     let circle = a.create_audience(kind::CIRCLE, "circle");
-    a.admit(&bid, circle, Tie::Grant).unwrap();
-    a.admit(&c.root(), circle, Tie::Match).unwrap();
+    a.admit(&bid, circle, AdmissionReason::Grant).unwrap();
+    a.admit(&c.root(), circle, AdmissionReason::Match).unwrap();
     let rkey = a.publish(&[KeyRef::Audience(circle)], b"for the circle", &[]).unwrap();
     a.commit().unwrap();
     // The host serves something else at that path, so the record cannot be
@@ -418,7 +418,7 @@ fn hostile_host() {
     let b = veil(&host, "did:plc:b");
     let circle = a.create_audience(kind::CIRCLE, "c");
     let bid = grant(&host, &mut a, &b);
-    a.admit(&bid, circle, Tie::Grant).unwrap();
+    a.admit(&bid, circle, AdmissionReason::Grant).unwrap();
     let r1 = a.publish(&[KeyRef::Audience(circle)], b"one", &[]).unwrap();
     let r2 = a.publish(&[KeyRef::Audience(circle)], b"two", &[]).unwrap();
     a.commit().unwrap();
@@ -429,7 +429,7 @@ fn hostile_host() {
     // A withheld record is reported.
     let mut c = veil(&host, "did:plc:c");
     let cid = grant(&host, &mut a, &c);
-    a.admit(&cid, circle, Tie::Grant).unwrap();
+    a.admit(&cid, circle, AdmissionReason::Grant).unwrap();
     a.commit().unwrap();
     host.withhold("did:plc:a", &nsid::sealed(), &r1);
     let oc = open(&host, &mut c, Target::Address(a.address())).unwrap();
@@ -553,8 +553,8 @@ fn restore_from_passphrase_and_multi_device() {
     let circle = a.create_audience(kind::CIRCLE, "friends");
     let bid = grant(&host, &mut a, &b);
     let cid = grant(&host, &mut a, &c);
-    a.admit(&bid, circle, Tie::Grant).unwrap();
-    a.admit(&cid, circle, Tie::Grant).unwrap();
+    a.admit(&bid, circle, AdmissionReason::Grant).unwrap();
+    a.admit(&cid, circle, AdmissionReason::Grant).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"post", &[]).unwrap();
     a.commit().unwrap();
     open(&host, &mut b, Target::Address(a.address())).unwrap();
@@ -617,7 +617,7 @@ fn many_readers_split_commits() {
         let dk = DecryptionKey::generate(&mut OsRng);
         let rk = ReaderKey::bare(dk.encryption_key().clone());
         a.add_reader(&rk).unwrap();
-        a.admit(&rk.id, circle, Tie::Grant).unwrap();
+        a.admit(&rk.id, circle, AdmissionReason::Grant).unwrap();
         readers.push((dk, rk.id));
     }
     a.publish(&[KeyRef::Audience(circle)], b"to 400", &[]).unwrap();
@@ -646,7 +646,7 @@ fn fetch_one_delivery_and_stop_if_unchanged() {
     let mut b = veil(&host, "did:plc:b");
     let circle = a.create_audience(kind::CIRCLE, "c");
     let bid = grant(&host, &mut a, &b);
-    a.admit(&bid, circle, Tie::Grant).unwrap();
+    a.admit(&bid, circle, AdmissionReason::Grant).unwrap();
     a.publish(&[KeyRef::Audience(circle)], b"x", &[]).unwrap();
     a.commit().unwrap();
     let (kr, me) = b.reader_parts();
@@ -689,7 +689,7 @@ fn links() {
     // Private link, visible to one circle.
     let circle = a.create_audience(kind::CIRCLE, "c");
     let bid = grant(&host, &mut a, &b);
-    a.admit(&bid, circle, Tie::Grant).unwrap();
+    a.admit(&bid, circle, AdmissionReason::Grant).unwrap();
     let other = host.create_repo("did:plc:other");
     a.link_private(&other, circle).unwrap();
     a.commit().unwrap();
